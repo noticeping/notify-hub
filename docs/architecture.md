@@ -58,7 +58,7 @@
 
 - **当前 Codex Runner（`internal/runner/codex`）**：
   - 仅调用本机未修改官方 `codex` 子进程：`exec --json -C <dir> -s <sandbox> ... -`（新会话）与 `exec -C <dir> -s <sandbox> ... resume --json [--last | <session_id>] -`（续接）。
-  - prompt 一律经 `stdin` 传入，子进程使用独立进程组（`Setpgid: true`），取消或超时先向进程组发 `SIGTERM`，3 秒宽限后发 `SIGKILL`；解析 JSONL 事件流（`thread.started` / `item.*` / `turn.completed` / `turn.failed`）并以 2.5 秒节流刷新进度卡片。
+  - prompt 一律经 `stdin` 传入，子进程使用独立进程组（`Setpgid: true`），取消或超时先向进程组发 `SIGTERM`，3 秒宽限后发 `SIGKILL`；解析 JSONL 事件流（`thread.started` / `item.*` / `turn.completed` / `turn.failed`）并以 2.5 秒节流刷新进度卡片，静默等待模型期间每 15 秒心跳刷新已耗时（任务结束前先退出心跳避免覆盖终态）。
   - 绝不读取 `~/.codex/` 内部目录或任何 OAuth/Auth 凭据文件；桌面会话通过 `/resume-last` 与 `/bind <session_id> [project]` 续接。
 - **未来统一 ACP 接入层（预留）**：
   - `internal/runner.Runner` 已固定协议无关的统一事件类型（`EventSessionBound` / `EventProgress` / `EventMessage` / `EventError` / `EventCompleted`）与 `PermissionHandler` 回调签名。

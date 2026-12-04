@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"notify-hub/internal/channel"
@@ -36,7 +37,8 @@ func (h *Hub) AttachRunner(agent runner.Runner) {
 	h.SetStopHandler(h.stopRun)
 }
 
-func (h *Hub) SetProgressInterval(d time.Duration) { h.progressInterval = d }
+func (h *Hub) SetProgressInterval(d time.Duration)  { h.progressInterval = d }
+func (h *Hub) SetHeartbeatInterval(d time.Duration) { h.heartbeatInterval = d }
 
 func (h *Hub) handlePrompt(ctx context.Context, req PromptRequest) {
 	active := &activeRun{
@@ -161,8 +163,46 @@ func (h *Hub) handlePrompt(ctx context.Context, req PromptRequest) {
 		return
 	}
 
+	var progressMu sync.Mutex
 	var lastProgress string
 	var lastUpdate time.Time
+	stopHeartbeat := make(chan struct{})
+	heartbeatDone := make(chan struct{})
+	go func() {
+		defer close(heartbeatDone)
+		if h.heartbeatInterval <= 0 {
+			return
+		}
+		ticker := time.NewTicker(h.heartbeatInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopHeartbeat:
+				return
+			case <-runCtx.Done():
+				return
+			case now := <-ticker.C:
+				progressMu.Lock()
+				if !lastUpdate.IsZero() && now.Sub(lastUpdate) < h.heartbeatInterval {
+					progressMu.Unlock()
+					continue
+				}
+				step := lastProgress
+				if step == "" {
+					step = "等待模型响应..."
+				}
+				lastUpdate = now
+				text := fmt.Sprintf("⏳ Codex 运行中 [%s] (%ds)\n当前：%s", req.Project, int(now.Sub(active.started).Seconds()), step)
+				_ = h.ch.Edit(runCtx, req.ChatID, statusMsgID, channel.OutboundMessage{
+					ChatID:  req.ChatID,
+					Text:    text,
+					Buttons: [][]channel.Button{{{Text: "🛑 停止", Data: "stop:" + runID}}},
+				})
+				progressMu.Unlock()
+			}
+		}
+	}()
+
 	result, runErr := h.runner.Run(runCtx, runner.RunRequest{
 		Mode:      runner.Mode(req.Mode),
 		SessionID: req.ExternalID,
@@ -214,8 +254,10 @@ func (h *Hub) handlePrompt(ctx context.Context, req PromptRequest) {
 			state.ActiveProject = session.Project
 			h.saveChatState(state)
 		case runner.EventProgress:
+			progressMu.Lock()
 			now := time.Now()
 			if event.Text == lastProgress || (!lastUpdate.IsZero() && now.Sub(lastUpdate) < h.progressInterval) {
+				progressMu.Unlock()
 				return
 			}
 			lastProgress, lastUpdate = event.Text, now
@@ -225,8 +267,11 @@ func (h *Hub) handlePrompt(ctx context.Context, req PromptRequest) {
 				Text:    text,
 				Buttons: [][]channel.Button{{{Text: "🛑 停止", Data: "stop:" + runID}}},
 			})
+			progressMu.Unlock()
 		}
 	}, nil)
+	close(stopHeartbeat)
+	<-heartbeatDone
 
 	runContextErr := runCtx.Err()
 	h.mu.Lock()

@@ -288,3 +288,56 @@ printf '%s\n' '{"type":"thread.started","thread_id":"thread-replaced"}' '{"type"
 		t.Fatalf("expected replacement task output, messages=%+v", ch.messages)
 	}
 }
+
+func TestRunnerFlowProgressHeartbeat(t *testing.T) {
+	startedFlag := filepath.Join(t.TempDir(), "started")
+	binary := writeFakeCodex(t, `
+cat >/dev/null
+printf '%s\n' '{"type":"thread.started","thread_id":"thread-hb"}'
+touch `+startedFlag+`
+sleep 30
+`)
+	h, _, ch := newFlowHub(t, binary, t.TempDir())
+	h.SetHeartbeatInterval(25 * time.Millisecond)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "telegram", ChatID: "1", Text: "/new wait silently"})
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	heartbeatSeen := false
+	for time.Now().Before(deadline) {
+		ch.mu.Lock()
+		for _, item := range ch.edits {
+			if strings.Contains(item.msg.Text, "等待模型响应...") {
+				heartbeatSeen = true
+			}
+		}
+		ch.mu.Unlock()
+		if heartbeatSeen {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !heartbeatSeen {
+		h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "telegram", ChatID: "1", Text: "/stop"})
+		<-done
+		t.Fatal("expected heartbeat edit while model is silent")
+	}
+
+	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "telegram", ChatID: "1", Text: "/stop"})
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not stop after /stop")
+	}
+
+	ch.mu.Lock()
+	lastEdit := ch.edits[len(ch.edits)-1].msg
+	ch.mu.Unlock()
+	if !strings.Contains(lastEdit.Text, "⛔ 已中止") || len(lastEdit.Buttons) != 0 {
+		t.Fatalf("expected terminal edit after heartbeat stop, got %+v", lastEdit)
+	}
+}

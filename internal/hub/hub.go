@@ -22,10 +22,11 @@ type Hub struct {
 	pendingAsks      map[string]chan store.Ask
 	promptHandler    func(context.Context, PromptRequest)
 	stopHandler      func(chatID, runID string) (string, bool)
-	runner           runner.Runner
-	activeRuns       map[string]*activeRun
-	pendingReplaces  map[string]pendingReplace
-	progressInterval time.Duration
+	runner            runner.Runner
+	activeRuns        map[string]*activeRun
+	pendingReplaces   map[string]pendingReplace
+	progressInterval  time.Duration
+	heartbeatInterval time.Duration
 }
 
 type NotifyInput struct {
@@ -47,13 +48,14 @@ type StatusSnapshot struct {
 
 func New(cfg config.Config, database *store.Store, ch channel.Channel) *Hub {
 	return &Hub{
-		cfg:              cfg,
-		store:            database,
-		ch:               ch,
-		pendingAsks:      make(map[string]chan store.Ask),
-		activeRuns:       make(map[string]*activeRun),
-		pendingReplaces:  make(map[string]pendingReplace),
-		progressInterval: 2500 * time.Millisecond,
+		cfg:               cfg,
+		store:             database,
+		ch:                ch,
+		pendingAsks:       make(map[string]chan store.Ask),
+		activeRuns:        make(map[string]*activeRun),
+		pendingReplaces:   make(map[string]pendingReplace),
+		progressInterval:  2500 * time.Millisecond,
+		heartbeatInterval: 15 * time.Second,
 	}
 }
 

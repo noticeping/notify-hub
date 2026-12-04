@@ -29,6 +29,9 @@ func (r *Runner) buildArgs(req runner.RunRequest) []string {
 	if profile == "" {
 		profile = r.cfg.Profile
 	}
+	if profile == "none" {
+		profile = ""
+	}
 	model := req.Model
 	if model == "" {
 		model = r.cfg.Model

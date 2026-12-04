@@ -33,6 +33,14 @@ func TestBuildArgs(t *testing.T) {
 			t.Fatalf("mode %s args=%q", test.mode, got)
 		}
 	}
+	noProfile := agent.buildArgs(runner.RunRequest{Mode: runner.ModeNew, WorkDir: workdir, Profile: "none"})
+	if strings.Contains(strings.Join(noProfile, " "), " -p ") {
+		t.Fatalf("expected profile none to omit -p, got %q", noProfile)
+	}
+	overrideProfile := agent.buildArgs(runner.RunRequest{Mode: runner.ModeResume, SessionID: "t1", WorkDir: workdir, Profile: "alt"})
+	if !strings.Contains(strings.Join(overrideProfile, " "), "-p alt resume") {
+		t.Fatalf("expected override profile, got %q", overrideProfile)
+	}
 }
 
 func TestBuildArgsFastModeOverrides(t *testing.T) {

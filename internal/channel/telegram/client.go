@@ -297,6 +297,7 @@ func (c *Client) RegisterCommands(ctx context.Context) error {
 			{Command: "new", Description: "新开 Codex 任务"},
 			{Command: "ro", Description: "单次只读执行"},
 			{Command: "resume_last", Description: "续接本机最近 Codex 会话"},
+			{Command: "profile", Description: "查看或设置 Codex -p 配置"},
 			{Command: "model", Description: "查看或设置模型"},
 			{Command: "effort", Description: "查看或设置思考等级"},
 			{Command: "fast", Description: "查看或开关 Fast 模式"},

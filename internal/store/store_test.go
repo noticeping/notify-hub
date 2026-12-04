@@ -191,12 +191,12 @@ func TestOpenMigratesChatStateColumns(t *testing.T) {
 	if err != nil || state.ActiveProject != "work" || state.ActiveSessionID != "session-1" || state.DefaultSandbox != "read-only" || state.UpdatedAt != 12 {
 		t.Fatalf("migrated state=%+v err=%v", state, err)
 	}
-	state.Model, state.Effort, state.FastMode = "gpt-test", "high", "on"
+	state.Profile, state.Model, state.Effort, state.FastMode = "casa", "gpt-test", "high", "on"
 	if err := database.UpsertChatState(state); err != nil {
 		t.Fatal(err)
 	}
 	state, err = database.GetChatState("chat-1")
-	if err != nil || state.Model != "gpt-test" || state.Effort != "high" || state.FastMode != "on" {
+	if err != nil || state.Profile != "casa" || state.Model != "gpt-test" || state.Effort != "high" || state.FastMode != "on" {
 		t.Fatalf("updated state=%+v err=%v", state, err)
 	}
 }

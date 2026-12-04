@@ -75,6 +75,7 @@ type ChatState struct {
 	ActiveSessionID string `json:"active_session_id"`
 	DefaultSandbox  string `json:"default_sandbox"`
 	UpdatedAt       int64  `json:"updated_at"`
+	Profile         string `json:"profile"`
 	Model           string `json:"model"`
 	Effort          string `json:"effort"`
 	FastMode        string `json:"fast_mode"`
@@ -127,7 +128,7 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE TABLE IF NOT EXISTS chat_state (
  chat_id TEXT PRIMARY KEY, active_project TEXT NOT NULL, active_session_id TEXT NOT NULL,
  default_sandbox TEXT NOT NULL, updated_at INTEGER NOT NULL,
- model TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT '', fast_mode TEXT NOT NULL DEFAULT ''
+ profile TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT '', fast_mode TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS message_links (
  channel TEXT NOT NULL, external_msg_id TEXT NOT NULL, kind TEXT NOT NULL,
@@ -164,7 +165,7 @@ CREATE TABLE IF NOT EXISTS message_links (
 		db.Close()
 		return nil, err
 	}
-	for _, column := range []string{"model", "effort", "fast_mode"} {
+	for _, column := range []string{"profile", "model", "effort", "fast_mode"} {
 		if columns[column] {
 			continue
 		}
@@ -352,8 +353,8 @@ func (s *Store) ListRunningRuns() ([]Run, error) {
 
 func (s *Store) GetChatState(chatID string) (ChatState, error) {
 	var v ChatState
-	err := s.db.QueryRow(`SELECT chat_id, active_project, active_session_id, default_sandbox, updated_at, model, effort, fast_mode FROM chat_state WHERE chat_id=?`, chatID).Scan(
-		&v.ChatID, &v.ActiveProject, &v.ActiveSessionID, &v.DefaultSandbox, &v.UpdatedAt, &v.Model, &v.Effort, &v.FastMode)
+	err := s.db.QueryRow(`SELECT chat_id, active_project, active_session_id, default_sandbox, updated_at, profile, model, effort, fast_mode FROM chat_state WHERE chat_id=?`, chatID).Scan(
+		&v.ChatID, &v.ActiveProject, &v.ActiveSessionID, &v.DefaultSandbox, &v.UpdatedAt, &v.Profile, &v.Model, &v.Effort, &v.FastMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ChatState{}, ErrNotFound
 	}
@@ -361,11 +362,11 @@ func (s *Store) GetChatState(chatID string) (ChatState, error) {
 }
 
 func (s *Store) UpsertChatState(v ChatState) error {
-	_, err := s.db.Exec(`INSERT INTO chat_state (chat_id, active_project, active_session_id, default_sandbox, updated_at, model, effort, fast_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := s.db.Exec(`INSERT INTO chat_state (chat_id, active_project, active_session_id, default_sandbox, updated_at, profile, model, effort, fast_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(chat_id) DO UPDATE SET active_project=excluded.active_project,
  active_session_id=excluded.active_session_id, default_sandbox=excluded.default_sandbox, updated_at=excluded.updated_at,
- model=excluded.model, effort=excluded.effort, fast_mode=excluded.fast_mode`,
-		v.ChatID, v.ActiveProject, v.ActiveSessionID, v.DefaultSandbox, v.UpdatedAt, v.Model, v.Effort, v.FastMode)
+ profile=excluded.profile, model=excluded.model, effort=excluded.effort, fast_mode=excluded.fast_mode`,
+		v.ChatID, v.ActiveProject, v.ActiveSessionID, v.DefaultSandbox, v.UpdatedAt, v.Profile, v.Model, v.Effort, v.FastMode)
 	return err
 }
 

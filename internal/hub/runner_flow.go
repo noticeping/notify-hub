@@ -209,6 +209,7 @@ func (h *Hub) handlePrompt(ctx context.Context, req PromptRequest) {
 		WorkDir:   req.Workdir,
 		Prompt:    req.Prompt,
 		Sandbox:   runner.Sandbox(req.Sandbox),
+		Profile:   req.Profile,
 		Model:     req.Model,
 		Effort:    req.Effort,
 		FastMode:  req.FastMode,

@@ -11,12 +11,12 @@ Status: implemented
 1. **单 Go 二进制 + Loopback HTTP + 纯 Go SQLite**：
    - `cmd/notify-hub` 单二进制提供 `serve`（守护进程）与 `send` / `ask` / `status`（CLI 客户端）。
    - `internal/config` 在加载入口一次性校验 loopback 监听地址（仅允许 `127.0.0.1`、`localhost`、`::1`）、`api_token`、项目目录白名单与沙箱策略，并支持敏感项环境变量覆盖；`internal/api` 强制校验严格 `Authorization: Bearer <token>` 前缀与常量时间比对。
-   - `internal/store` 采用纯 Go `modernc.org/sqlite`（WAL 模式、`busy_timeout=5000`、`SetMaxOpenConns(1)`）维护 6 张表：`notifications`、`asks`、`sessions`、`runs`、`chat_state`、`message_links`，并在 `Open` 时按 `PRAGMA table_info` 自动补齐 `chat_state` 新增列（`model`、`effort`、`fast_mode`）实现旧库零破坏升级。`sessions` 与 `asks` 使用内部短 ID（`s_<10hex>` / `a_<10hex>`）以严格满足 Telegram `callback_data` 64 字节上限，外部 UUID 存在 `sessions.external_id`。
+   - `internal/store` 采用纯 Go `modernc.org/sqlite`（WAL 模式、`busy_timeout=5000`、`SetMaxOpenConns(1)`）维护 6 张表：`notifications`、`asks`、`sessions`、`runs`、`chat_state`、`message_links`，并在 `Open` 时按 `PRAGMA table_info` 自动补齐 `chat_state` 新增列（`profile`、`model`、`effort`、`fast_mode`）实现旧库零破坏升级。`sessions` 与 `asks` 使用内部短 ID（`s_<10hex>` / `a_<10hex>`）以严格满足 Telegram `callback_data` 64 字节上限，外部 UUID 存在 `sessions.external_id`。
 2. **多通道抽象（Telegram 长轮询 / 飞书 WebSocket 长连接）与防误触路由**：
    - `internal/channel` 定义极简 `Channel` 接口，通过配置 `channel: "telegram" | "feishu" | "noop"` 单选切换启用（方案 A），核心编排与存储零改动复用。
    - `internal/channel/telegram` 使用纯 `net/http` 实现长轮询 `getUpdates`、启动自动注册 `setMyCommands` 菜单、入口白名单过滤、轻量 Markdown → 安全 HTML 渲染（`parse_mode: "HTML"`，支持围栏代码块、行内代码、加粗，未闭合标记安全转义）、`<=3800` 单发 / `3800–12000` 按行分段 / `>12000` 摘要加 `output.md` 附件发送，以及错误脱敏。
    - `internal/channel/feishu` 基于官方 `oapi-sdk-go/v3` 实现 WebSocket 长连接（零公网端口），订阅 `im.message.receive_v1` 与 `card.action.trigger`；以飞书交互卡片承载 Markdown 与按钮组、以 `PATCH` 原地刷新进度并撤销按钮、2.5 秒内将 `AnswerCallback` 同步回写为原生 Toast（严格满足飞书 3 秒回调超时上限），并做白名单过滤、`bot` 过滤与 `message_id` 去重。
-   - `internal/hub` 规定待决 Ask 仅接受对应 Inline/卡片按钮回调或显式 Reply 原 Ask 消息；Reply `run_result` 消息精准续接对应会话；非 Reply 普通文本一律路由给当前活跃会话或默认项目新开任务，杜绝误把新任务当成审批回复；支持聊天级 `/model`、`/effort`、`/fast` 参数覆盖与任务冲突时 `replace:` 按钮一键中止切换。
+   - `internal/hub` 规定待决 Ask 仅接受对应 Inline/卡片按钮回调或显式 Reply 原 Ask 消息；Reply `run_result` 消息精准续接对应会话；非 Reply 普通文本一律路由给当前活跃会话或默认项目新开任务，杜绝误把新任务当成审批回复；支持聊天级 `/profile`、`/model`、`/effort`、`/fast` 参数覆盖与任务冲突时 `replace:` 按钮一键中止切换。
 3. **Codex 官方原版 CLI 子进程接入（零内部目录扫描）**：
    - `internal/runner/codex` 仅调用本机未修改官方 `codex` 子进程（`exec --json -C <dir> -s <sandbox> ... -` 与 `exec -C <dir> -s <sandbox> ... resume --json [--last | <session_id>] -`），prompt 经 `stdin` 传入，子进程运行在独立进程组（`Setpgid: true`）以支持取消/超时时 `SIGTERM -> 3s -> SIGKILL` 彻底清理进程树。
    - 桌面会话续接采用方案 A：`/resume-last` + `/bind <session_id> [project]` + 网关自建 `sessions` 索引，绝不读取 `~/.codex/` 内部目录或任何凭据文件。

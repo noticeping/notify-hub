@@ -23,7 +23,7 @@
 2. **`asks`**：阻塞式决策记录（短 ID `a_<10hex>`），通过 `WHERE id=? AND status='pending'` 原子流转到唯一终态（`answered` / `timeout` / `canceled` / `failed`）。
 3. **`sessions`**：Agent 会话索引（短 ID `s_<10hex>`，`agent`、`external_id`、`project`、`workdir`、`title`、`last_active_at`）。
 4. **`runs`**：单次任务执行记录（`running` / `succeeded` / `failed` / `canceled`）；启动时通过 `RecoverInterrupted` 清理上次异常中断遗留。
-5. **`chat_state`**：按 `chat_id` 持久化当前默认项目、活跃会话、默认沙箱模式及聊天级参数覆盖（`model`、`effort`、`fast_mode`），启动自动兼容旧库加列，重启不丢上下文。
+5. **`chat_state`**：按 `chat_id` 持久化当前默认项目、活跃会话、默认沙箱模式及聊天级参数覆盖（`profile`、`model`、`effort`、`fast_mode`），启动自动兼容旧库加列，重启不丢上下文。
 6. **`message_links`**：`(channel, external_msg_id) -> (kind, target_id)` 映射，用于 Telegram Reply 精准路由到 `ask` 或 `run_result` 对应会话。
 
 ## Loopback HTTP API
@@ -44,7 +44,7 @@
 
 - **安全与格式**：长轮询 `getUpdates`（零公网端口），启动时自动调用 `setMyCommands` 注册 `/` 菜单；入口按 `allowed_chat_ids` 与 `allowed_user_ids` 白名单过滤；消息走轻量 Markdown → 安全 HTML 渲染（`parse_mode: "HTML"`，支持围栏代码块、行内代码、加粗，未闭合标记安全转义），`<= 3800` 字符单条发送，`3800–12000` 字符按换行分段发送，`> 12000` 字符发送头部摘要并上传 `output.md` 附件；通知自动带级别图标（✅/⚠️/❌/ℹ️）与 `[source]` 来源标签；错误文本与日志脱敏，绝不回显 `bot_token`。
 - **回调前缀**（均严格控制在 64 字节上限内）：`ask:<ask_id>:<idx>`、`proj:<project>`、`sess:<session_short_id>`、`stop:<run_id>`、`replace:<pending_id>`（同项目/同会话任务冲突时一键中止当前并切换执行新指令）。
-- **指令集**：`/help`、`/projects`、`/sandbox [workspace-write|read-only]`、`/sessions`、`/use <id>`、`/bind <session_id> [project]`、`/new [project] <prompt>`、`/ro <prompt>`、`/resume_last <prompt>`（兼容 `/resume-last`）、`/model [name|default]`、`/effort [low|medium|high|xhigh|default]`、`/fast [on|off|default]`、`/status`、`/stop`。
+- **指令集**：`/help`、`/projects`、`/sandbox [workspace-write|read-only]`、`/sessions`、`/use <id>`、`/bind <session_id> [project]`、`/new [project] <prompt>`、`/ro <prompt>`、`/resume_last <prompt>`（兼容 `/resume-last`）、`/profile [name|none|default]`、`/model [name|default]`、`/effort [low|medium|high|xhigh|default]`、`/fast [on|off|default]`、`/status`、`/stop`。
 - **防误触文本路由**：仅当用户点击 Ask 按钮或显式 **Reply** 该 Ask 消息时触发决策回复；Reply 某条任务结果消息（`run_result`）自动续接对应会话；其余普通文本一律发给当前活跃会话（若无则在默认项目新开），绝不误触发待决 Ask。
 
 ## 飞书长连接通道（方案 A）

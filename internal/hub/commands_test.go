@@ -126,19 +126,26 @@ func TestCommandsAndPreciseRunReply(t *testing.T) {
 		t.Fatalf("reply=%+v", last)
 	}
 
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/profile casa"})
 	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/model gpt-test"})
 	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/effort high"})
 	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/fast on"})
 	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/resume_last check params"})
 	paramReq := requests[len(requests)-1]
-	if paramReq.Mode != "resume_last" || paramReq.Model != "gpt-test" || paramReq.Effort != "high" || paramReq.FastMode != "on" {
+	if paramReq.Mode != "resume_last" || paramReq.Profile != "casa" || paramReq.Model != "gpt-test" || paramReq.Effort != "high" || paramReq.FastMode != "on" {
 		t.Fatalf("paramReq=%+v", paramReq)
 	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/profile none"})
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/resume_last no profile"})
+	if requests[len(requests)-1].Profile != "none" {
+		t.Fatalf("profile none req=%+v", requests[len(requests)-1])
+	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/profile default"})
 	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/model default"})
 	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/effort default"})
 	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/fast default"})
 	state, _ = db.GetChatState("1")
-	if state.Model != "" || state.Effort != "" || state.FastMode != "" {
+	if state.Profile != "" || state.Model != "" || state.Effort != "" || state.FastMode != "" {
 		t.Fatalf("reset state=%+v", state)
 	}
 }

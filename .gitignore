@@ -13,3 +13,9 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 dist/
+
+/notify-hub
+/data/
+*.db
+*.db-wal
+*.db-shm

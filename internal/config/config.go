@@ -1,0 +1,149 @@
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+)
+
+type Config struct {
+	Listen         string            `json:"listen"`
+	APIToken       string            `json:"api_token"`
+	DBPath         string            `json:"db_path"`
+	DefaultProject string            `json:"default_project"`
+	Projects       map[string]string `json:"projects"`
+	Telegram       TelegramConfig    `json:"telegram"`
+	Codex          CodexConfig       `json:"codex"`
+}
+
+type TelegramConfig struct {
+	BotToken       string  `json:"bot_token"`
+	AllowedChatIDs []int64 `json:"allowed_chat_ids"`
+	AllowedUserIDs []int64 `json:"allowed_user_ids"`
+	PollTimeoutSec int     `json:"poll_timeout_sec"`
+	APIBaseURL     string  `json:"api_base_url"`
+}
+
+type CodexConfig struct {
+	Binary          string `json:"binary"`
+	DefaultSandbox  string `json:"default_sandbox"`
+	Profile         string `json:"profile"`
+	Model           string `json:"model"`
+	ReasoningEffort string `json:"reasoning_effort"`
+	TimeoutSec      int    `json:"timeout_sec"`
+}
+
+func read(path string) (Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	var cfg Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Config{}, fmt.Errorf("decode config: %w", err)
+	}
+	for name, target := range map[string]*string{
+		"NOTIFY_HUB_API_TOKEN":          &cfg.APIToken,
+		"NOTIFY_HUB_TELEGRAM_BOT_TOKEN": &cfg.Telegram.BotToken,
+		"NOTIFY_HUB_LISTEN":             &cfg.Listen,
+		"NOTIFY_HUB_DB_PATH":            &cfg.DBPath,
+	} {
+		if value, ok := os.LookupEnv(name); ok {
+			*target = value
+		}
+	}
+	return cfg, nil
+}
+
+func validateClient(cfg Config) error {
+	host, port, err := net.SplitHostPort(cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("listen must be a loopback host:port")
+	}
+	switch host {
+	case "127.0.0.1", "localhost", "::1":
+	default:
+		return fmt.Errorf("listen host must be 127.0.0.1, localhost or ::1")
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber < 1 || portNumber > 65535 {
+		return fmt.Errorf("listen port must be between 1 and 65535")
+	}
+	if cfg.APIToken == "" {
+		return fmt.Errorf("api_token is required")
+	}
+	return nil
+}
+
+func LoadClientConfig(path string) (listen, token string, err error) {
+	cfg, err := read(path)
+	if err != nil {
+		return "", "", err
+	}
+	if err := validateClient(cfg); err != nil {
+		return "", "", err
+	}
+	return cfg.Listen, cfg.APIToken, nil
+}
+
+func Load(path string) (Config, error) {
+	cfg, err := read(path)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := validateClient(cfg); err != nil {
+		return Config{}, err
+	}
+	if cfg.DBPath == "" {
+		return Config{}, fmt.Errorf("db_path is required")
+	}
+	for name, dir := range cfg.Projects {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return Config{}, fmt.Errorf("project %q: %w", name, err)
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			return Config{}, fmt.Errorf("project %q: %w", name, err)
+		}
+		if !info.IsDir() {
+			return Config{}, fmt.Errorf("project %q is not a directory", name)
+		}
+		cfg.Projects[name] = abs
+	}
+	if cfg.DefaultProject != "" {
+		if _, ok := cfg.Projects[cfg.DefaultProject]; !ok {
+			return Config{}, fmt.Errorf("default_project must exist in projects")
+		}
+	}
+	if cfg.Codex.Binary == "" {
+		cfg.Codex.Binary = "codex"
+	}
+	if cfg.Codex.DefaultSandbox == "" {
+		cfg.Codex.DefaultSandbox = "workspace-write"
+	}
+	switch cfg.Codex.DefaultSandbox {
+	case "workspace-write", "read-only":
+	default:
+		return Config{}, fmt.Errorf("codex.default_sandbox must be workspace-write or read-only")
+	}
+	if cfg.Codex.TimeoutSec == 0 {
+		cfg.Codex.TimeoutSec = 1800
+	}
+	if cfg.Telegram.PollTimeoutSec == 0 {
+		cfg.Telegram.PollTimeoutSec = 30
+	}
+	if cfg.Codex.TimeoutSec < 0 || cfg.Telegram.PollTimeoutSec < 0 {
+		return Config{}, fmt.Errorf("timeouts must be positive")
+	}
+	if cfg.Telegram.APIBaseURL == "" {
+		cfg.Telegram.APIBaseURL = "https://api.telegram.org"
+	}
+	if cfg.Telegram.BotToken != "" && len(cfg.Telegram.AllowedChatIDs) == 0 {
+		return Config{}, fmt.Errorf("telegram.allowed_chat_ids is required when bot_token is set")
+	}
+	return cfg, nil
+}

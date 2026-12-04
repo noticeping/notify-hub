@@ -1,0 +1,107 @@
+package hub
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"sort"
+	"sync"
+	"time"
+
+	"notify-hub/internal/channel"
+	"notify-hub/internal/config"
+	"notify-hub/internal/store"
+)
+
+type Hub struct {
+	cfg         config.Config
+	store       *store.Store
+	ch          channel.Channel
+	mu          sync.Mutex
+	pendingAsks map[string]chan store.Ask
+}
+
+type NotifyInput struct {
+	Source    string
+	Level     string
+	Title     string
+	Body      string
+	SessionID string
+}
+
+type StatusSnapshot struct {
+	DefaultProject string          `json:"default_project"`
+	Projects       []string        `json:"projects"`
+	Channel        string          `json:"channel"`
+	PendingAsks    int             `json:"pending_asks"`
+	RecentSessions []store.Session `json:"recent_sessions"`
+}
+
+func New(cfg config.Config, database *store.Store, ch channel.Channel) *Hub {
+	return &Hub{cfg: cfg, store: database, ch: ch, pendingAsks: make(map[string]chan store.Ask)}
+}
+
+func newID(prefix string) (string, error) {
+	var raw [5]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return prefix + "_" + hex.EncodeToString(raw[:]), nil
+}
+
+func (h *Hub) Notify(ctx context.Context, input NotifyInput) (store.Notification, error) {
+	id, err := newID("n")
+	if err != nil {
+		return store.Notification{}, err
+	}
+	n := store.Notification{
+		ID: id, Source: input.Source, Level: input.Level, Title: input.Title,
+		Body: input.Body, SessionID: input.SessionID, Channel: h.ch.Name(), Status: "pending", CreatedAt: time.Now().Unix(),
+	}
+	if err := h.store.CreateNotification(n); err != nil {
+		return store.Notification{}, err
+	}
+	text := input.Title
+	if input.Body != "" {
+		if text != "" {
+			text += "\n"
+		}
+		text += input.Body
+	}
+	msgID, sendErr := h.ch.Send(ctx, channel.OutboundMessage{ChatID: h.ch.DefaultChatID(), Text: text})
+	if sendErr == nil {
+		n.Status, n.ExternalMsgID = "sent", msgID
+	}
+	if sendErr != nil {
+		n.Status, n.Error = "failed", sendErr.Error()
+	}
+	if err := h.store.UpdateNotificationDelivery(n.ID, n.Status, n.ExternalMsgID, n.Error); err != nil {
+		return n, err
+	}
+	return n, sendErr
+}
+
+func (h *Hub) Status(context.Context) (StatusSnapshot, error) {
+	projects := make([]string, 0, len(h.cfg.Projects))
+	for name := range h.cfg.Projects {
+		projects = append(projects, name)
+	}
+	sort.Strings(projects)
+	tasks, err := h.store.ListPendingAsks()
+	if err != nil {
+		return StatusSnapshot{}, err
+	}
+	sessions, err := h.store.ListSessions(10)
+	if err != nil {
+		return StatusSnapshot{}, err
+	}
+	return StatusSnapshot{
+		DefaultProject: h.cfg.DefaultProject,
+		Projects:       projects,
+		Channel:        h.ch.Name(),
+		PendingAsks:    len(tasks),
+		RecentSessions: sessions,
+	}, nil
+}
+
+func (h *Hub) Store() *store.Store { return h.store }

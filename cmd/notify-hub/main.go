@@ -1,0 +1,279 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"notify-hub/internal/api"
+	"notify-hub/internal/channel"
+	"notify-hub/internal/config"
+	"notify-hub/internal/hub"
+	"notify-hub/internal/store"
+)
+
+func main() { os.Exit(run(os.Args[1:])) }
+
+func run(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: notify-hub <serve|send|ask|status>")
+		return 1
+	}
+	switch args[0] {
+	case "serve":
+		return serve(args[1:])
+	case "send":
+		return send(args[1:])
+	case "ask":
+		return ask(args[1:])
+	case "status":
+		return status(args[1:])
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command: %s\n", args[0])
+		return 1
+	}
+}
+
+func serve(args []string) int {
+	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	configPath := flags.String("config", "config.json", "config file")
+	if flags.Parse(args) != nil || flags.NArg() != 0 {
+		return 1
+	}
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	database, err := store.Open(cfg.DBPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer database.Close()
+	if err := database.RecoverInterrupted(time.Now().Unix()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	ch := &channel.NoopChannel{}
+	core := hub.New(cfg, database, ch)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go ch.Start(ctx, func(channel.InboundEvent) {})
+	listener, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	server := &http.Server{Handler: api.NewServer(core, cfg.APIToken), ReadHeaderTimeout: 5 * time.Second}
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- server.Serve(listener) }()
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	case err := <-serveErr:
+		if err == http.ErrServerClosed {
+			return 0
+		}
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+}
+
+type clientFlags struct {
+	config   string
+	endpoint string
+	token    string
+}
+
+func addClientFlags(flags *flag.FlagSet) *clientFlags {
+	c := &clientFlags{}
+	flags.StringVar(&c.config, "config", "config.json", "config file")
+	flags.StringVar(&c.endpoint, "endpoint", os.Getenv("NOTIFY_HUB_ENDPOINT"), "service endpoint")
+	flags.StringVar(&c.token, "token", os.Getenv("NOTIFY_HUB_API_TOKEN"), "API token")
+	return c
+}
+
+func (c *clientFlags) resolve() (string, string, error) {
+	if c.token == "" || c.endpoint == "" {
+		listen, token, err := config.LoadClientConfig(c.config)
+		if err != nil {
+			return "", "", err
+		}
+		if c.endpoint == "" {
+			host, port, _ := net.SplitHostPort(listen)
+			c.endpoint = "http://" + net.JoinHostPort(host, port)
+		}
+		if c.token == "" {
+			c.token = token
+		}
+	}
+	return strings.TrimRight(c.endpoint, "/"), c.token, nil
+}
+
+func send(args []string) int {
+	flags := flag.NewFlagSet("send", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	client := addClientFlags(flags)
+	title := flags.String("title", "", "notification title")
+	body := flags.String("body", "", "notification body")
+	level := flags.String("level", "info", "notification level")
+	source := flags.String("source", "cli", "notification source")
+	session := flags.String("session", "", "session ID")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || (*title == "" && *body == "") {
+		return 1
+	}
+	endpoint, token, err := client.resolve()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"title": *title, "body": *body, "level": *level, "source": *source, "session_id": *session,
+	})
+	response, err := request(http.MethodPost, endpoint+"/api/v1/notifications", token, payload)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		io.Copy(os.Stderr, response.Body)
+		return 1
+	}
+	io.Copy(os.Stdout, response.Body)
+	return 0
+}
+
+func ask(args []string) int {
+	flags := flag.NewFlagSet("ask", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	client := addClientFlags(flags)
+	prompt := flags.String("prompt", "", "question prompt")
+	options := flags.String("options", "", "comma-separated choices")
+	timeout := flags.Duration("timeout", 10*time.Minute, "ask timeout")
+	source := flags.String("source", "cli", "ask source")
+	jsonOutput := flags.Bool("json", false, "print JSON response")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || strings.TrimSpace(*prompt) == "" || *timeout <= 0 {
+		return 1
+	}
+	endpoint, token, err := client.resolve()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	var choices []string
+	if *options != "" {
+		for _, option := range strings.Split(*options, ",") {
+			trimmed := strings.TrimSpace(option)
+			if trimmed != "" {
+				choices = append(choices, trimmed)
+			}
+		}
+	}
+	timeoutSeconds := int64(*timeout / time.Second)
+	if *timeout%time.Second != 0 {
+		timeoutSeconds++
+	}
+	payload, _ := json.Marshal(struct {
+		Source     string   `json:"source"`
+		Prompt     string   `json:"prompt"`
+		Options    []string `json:"options"`
+		TimeoutSec int64    `json:"timeout_sec"`
+		Wait       bool     `json:"wait"`
+	}{
+		Source: *source, Prompt: *prompt, Options: choices, TimeoutSec: timeoutSeconds, Wait: true,
+	})
+	response, err := request(http.MethodPost, endpoint+"/api/v1/asks", token, payload)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		io.Copy(os.Stderr, response.Body)
+		return 1
+	}
+	var result store.Ask
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if *jsonOutput {
+		json.NewEncoder(os.Stdout).Encode(result)
+	}
+	if !*jsonOutput {
+		fmt.Fprintf(os.Stdout, "%s\n", result.Status)
+		if result.ReplyChoice != "" {
+			fmt.Fprintln(os.Stdout, result.ReplyChoice)
+		}
+		if result.ReplyText != "" {
+			fmt.Fprintln(os.Stdout, result.ReplyText)
+		}
+	}
+	switch result.Status {
+	case "answered":
+		return 0
+	case "timeout":
+		return 2
+	case "canceled":
+		return 3
+	default:
+		return 1
+	}
+}
+
+func status(args []string) int {
+	flags := flag.NewFlagSet("status", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	client := addClientFlags(flags)
+	if flags.Parse(args) != nil || flags.NArg() != 0 {
+		return 1
+	}
+	endpoint, token, err := client.resolve()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	response, err := request(http.MethodGet, endpoint+"/api/v1/status", token, nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		io.Copy(os.Stderr, response.Body)
+		return 1
+	}
+	io.Copy(os.Stdout, response.Body)
+	return 0
+}
+
+func request(method, endpoint, token string, payload []byte) (*http.Response, error) {
+	req, err := http.NewRequest(method, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return http.DefaultClient.Do(req)
+}

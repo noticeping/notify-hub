@@ -1,0 +1,22 @@
+{
+  "listen": "127.0.0.1:8787",
+  "api_token": "REPLACE_WITH_LOCAL_API_TOKEN",
+  "db_path": "./data/notify-hub.db",
+  "default_project": "notify-hub",
+  "projects": {"notify-hub": "/home/sshUser/code/notify-hub"},
+  "telegram": {
+    "bot_token": "REPLACE_WITH_TELEGRAM_BOT_TOKEN",
+    "allowed_chat_ids": [123456789],
+    "allowed_user_ids": [123456789],
+    "poll_timeout_sec": 30,
+    "api_base_url": "https://api.telegram.org"
+  },
+  "codex": {
+    "binary": "codex",
+    "default_sandbox": "workspace-write",
+    "profile": "",
+    "model": "",
+    "reasoning_effort": "",
+    "timeout_sec": 1800
+  }
+}

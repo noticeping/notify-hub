@@ -109,8 +109,9 @@ notify-hub ask --config config.local.json \
 
 1. 在飞书开放平台创建免费个人团队及「企业自建应用」，开启「机器人」能力；
 2. 开通权限：`im:message`、`im:message:send_as_bot`、`im:message.p2p_msg:readonly`、`im:resource`；
-3. 「事件与回调」中事件订阅与卡片回调均选择**使用长连接接收**，订阅事件 `im.message.receive_v1` 与回调 `card.action.trigger`（若保存长连接时提示未检测到活跃连接，先发布版本并启动一次 `notify-hub serve` 连上后再点保存）；
-4. 将 `channel` 设为 `"feishu"`，在本地忽略配置 `config.local.json` 中填入 `app_id`、`app_secret`、`allowed_chat_ids` 与 `allowed_open_ids`。
+3. 「事件与回调」中事件订阅与卡片回调均选择**使用长连接接收**，订阅事件 `im.message.receive_v1`、`application.bot.menu_v6`（可选，用于机器人底部自定义菜单）与回调 `card.action.trigger`（若保存长连接时提示未检测到活跃连接，先发布版本并启动一次 `notify-hub serve` 连上后再点保存）；
+4. （可选）在「应用能力 → 机器人 → 机器人自定义菜单」添加底部快捷菜单项，动作选「推送事件」，`Event Key` 填 `status`、`projects`、`sessions`、`stop`、`help`、`sandbox_ro`、`sandbox_rw`、`effort_low`、`effort_high`、`effort_xhigh`、`profile_none`、`profile_default` 等即可一键触发对应指令；
+5. 将 `channel` 设为 `"feishu"`，在本地忽略配置 `config.local.json` 中填入 `app_id`、`app_secret`、`allowed_chat_ids` 与 `allowed_open_ids`。
 
 ## 本地验证命令
 

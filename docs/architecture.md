@@ -50,7 +50,7 @@
 ## 飞书长连接通道（方案 A）
 
 - 通过 `channel: "feishu"` 切换启用（默认留空时自动探测 `telegram` → `feishu` → `noop`），实现同一个 `channel.Channel` 接口，完全复用 Hub 指令、Ask 阻塞决策、会话与 SQLite 存储。
-- **零公网端口**：使用飞书官方 Go SDK（`oapi-sdk-go/v3`）WebSocket 长连接订阅 `im.message.receive_v1`（私聊消息与 `parent_id` 引用回复）和 `card.action.trigger`（新版卡片交互回调）。
+- **零公网端口**：使用飞书官方 Go SDK（`oapi-sdk-go/v3`）WebSocket 长连接订阅 `im.message.receive_v1`（私聊消息与 `parent_id` 引用回复）、`card.action.trigger`（新版卡片交互回调）和 `application.bot.menu_v6`（机器人底部自定义菜单事件，自动映射 `event_key` 为 `/` 指令）。
 - **交互卡片与回调约束**：单条/分段发送飞书交互卡片（原生渲染 Markdown 与按钮），超长（`> 12000` 字符）发送摘要卡片并上传 `output.md` 文件；通过 `PATCH /im/v1/messages/:message_id` 原地刷新进度与撤销按钮；按钮回调 2.5 秒内同步回收 `AnswerCallback` 文本作为原生 Toast 返回，严格满足飞书 3 秒回调超时上限。
 - **白名单与防重**：入口校验 `allowed_chat_ids` 与 `allowed_open_ids`、过滤 `sender_type == "bot"`，并按最近 256 条 `message_id` 去重防重推；错误信息对 `app_secret` 脱敏。
 

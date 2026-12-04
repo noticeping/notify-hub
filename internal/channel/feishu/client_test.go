@@ -9,7 +9,9 @@ import (
 	"sync"
 	"testing"
 
+	larkevent "github.com/larksuite/oapi-sdk-go/v3/event"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
+	larkapplication "github.com/larksuite/oapi-sdk-go/v3/service/application/v6"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
 	"notify-hub/internal/channel"
@@ -217,5 +219,26 @@ func TestInboundMessageWhitelistDedupAndCardActionToast(t *testing.T) {
 	deniedResp := c.handleCardAction(context.Background(), deniedEvent, onInbound)
 	if deniedResp == nil || deniedResp.Toast == nil || deniedResp.Toast.Content != "未授权操作" {
 		t.Fatalf("denied card response=%+v", deniedResp)
+	}
+
+	var menuEvents []channel.InboundEvent
+	onMenu := func(ev channel.InboundEvent) { menuEvents = append(menuEvents, ev) }
+	makeMenu := func(eventID, openID, key string) *larkapplication.P2BotMenuV6 {
+		return &larkapplication.P2BotMenuV6{
+			EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: eventID}},
+			Event: &larkapplication.P2BotMenuV6Data{
+				Operator: &larkapplication.Operator{OperatorId: &larkapplication.UserId{OpenId: strPtr(openID)}},
+				EventKey: strPtr(key),
+			},
+		}
+	}
+	c.handleBotMenuEvent(makeMenu("ev-1", "ou_1", "status"), onMenu)
+	c.handleBotMenuEvent(makeMenu("ev-1", "ou_1", "status"), onMenu)
+	c.handleBotMenuEvent(makeMenu("ev-2", "ou_1", "effort_low"), onMenu)
+	c.handleBotMenuEvent(makeMenu("ev-3", "ou_1", "profile_none"), onMenu)
+	c.handleBotMenuEvent(makeMenu("ev-4", "ou_denied", "status"), onMenu)
+
+	if len(menuEvents) != 3 || menuEvents[0].Text != "/status" || menuEvents[1].Text != "/effort low" || menuEvents[2].Text != "/profile none" {
+		t.Fatalf("menuEvents=%+v", menuEvents)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
+	larkapplication "github.com/larksuite/oapi-sdk-go/v3/service/application/v6"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 
@@ -258,6 +259,10 @@ func (c *Client) Start(ctx context.Context, onInbound func(channel.InboundEvent)
 		}).
 		OnP2CardActionTrigger(func(cbCtx context.Context, event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
 			return c.handleCardAction(cbCtx, event, onInbound), nil
+		}).
+		OnP2BotMenuV6(func(_ context.Context, event *larkapplication.P2BotMenuV6) error {
+			c.handleBotMenuEvent(event, onInbound)
+			return nil
 		})
 
 	wsClient := larkws.NewClient(
@@ -377,6 +382,68 @@ func (c *Client) handleCardAction(ctx context.Context, event *callback.CardActio
 	}
 	return &callback.CardActionTriggerResponse{
 		Toast: &callback.Toast{Type: "info", Content: toastText},
+	}
+}
+
+func (c *Client) handleBotMenuEvent(event *larkapplication.P2BotMenuV6, onInbound func(channel.InboundEvent)) {
+	if event == nil || event.Event == nil {
+		return
+	}
+	openID := ""
+	if event.Event.Operator != nil && event.Event.Operator.OperatorId != nil {
+		openID = deref(event.Event.Operator.OperatorId.OpenId)
+	}
+	chatID := c.DefaultChatID()
+	if !c.isAllowed(chatID, openID) {
+		return
+	}
+	if event.EventV2Base != nil && event.EventV2Base.Header != nil && c.markSeen("menu:"+event.EventV2Base.Header.EventID) {
+		return
+	}
+	cmd := normalizeMenuCommand(deref(event.Event.EventKey))
+	if cmd == "" {
+		return
+	}
+	onInbound(channel.InboundEvent{
+		Channel:  c.Name(),
+		ChatID:   chatID,
+		UserID:   openID,
+		Username: openID,
+		Text:     cmd,
+	})
+}
+
+func normalizeMenuCommand(eventKey string) string {
+	key := strings.TrimSpace(eventKey)
+	if key == "" {
+		return ""
+	}
+	if strings.HasPrefix(key, "/") {
+		return key
+	}
+	switch key {
+	case "sandbox_ro":
+		return "/sandbox read-only"
+	case "sandbox_rw":
+		return "/sandbox workspace-write"
+	case "effort_low":
+		return "/effort low"
+	case "effort_medium":
+		return "/effort medium"
+	case "effort_high":
+		return "/effort high"
+	case "effort_xhigh":
+		return "/effort xhigh"
+	case "fast_on":
+		return "/fast on"
+	case "fast_off":
+		return "/fast off"
+	case "profile_none":
+		return "/profile none"
+	case "profile_default":
+		return "/profile default"
+	default:
+		return "/" + key
 	}
 }
 

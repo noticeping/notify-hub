@@ -1,19 +1,14 @@
-# 当前活跃任务：Notify Hub v1（Codex + Telegram 双向网关与统一 ACP 预留）
+# 当前活跃任务：空闲待命
 
-- **目标与分支**：在 `main` 上构建单 Go 二进制双向消息通知与人机协同网关 `notify-hub`，支持单向事件通知、阻塞式决策回复（Ask）及手机端通过 Telegram Bot 主动操盘本机原版 `codex`（新开任务、续接已记录会话、`/resume-last`、`/bind`），并在 `Runner` 接口层锁定未来统一 ACP 接入契约。
-- **环境安全边界**：所有开发与隔离实测使用独立临时目录与随机回环端口；Telegram 仅长轮询零公网端口；仅走本机未修改官方原版 CLI 子进程，零 OAuth/Auth 凭据接触；公开记录零真实凭据。
-- **协作参数（已确认）**：本地 `codex exec` 使用 `-p casa`、`-m gpt-6.2-astra`、`-c model_reasoning_effort=xhigh` 及 fast 模式。
+- **目标与分支**：当前无进行中的需求切片；上一阶段 `Notify Hub v1`（Codex + Telegram 双向网关与统一 ACP 预留）已验收结案并沉淀至 [architecture.md](architecture.md)、[operations.md](operations.md) 与 `.agents/notes/implemented/`。
+- **环境安全边界**：所有开发与隔离实测使用独立临时目录与随机回环端口，严禁触碰宿主机其他生产服务，仅走官方原版 CLI 子进程入口，公开记录零凭据。
 
 ## 切片进度表
 
 | 切片 | 范围 | 负责人 | 状态 | 验证命令 |
 | :--- | :--- | :--- | :--- | :--- |
-| S0 | 固化合规红线到 `AGENTS.md`、更新施工板、落地架构提案笔记 | Leader | `DONE` | `npm run verify-notes` |
-| S1 | Go 模块、配置、SQLite 存储、Notify/Ask 核心、Loopback API 与 CLI | Codex + Leader 严审 | `DONE` | `go test -race ./internal/config ./internal/store ./internal/hub ./internal/api ./cmd/notify-hub` |
-| S2 | Telegram 长轮询通道、HTML 转义/分段/附件与指令路由 | Codex + Leader 严审 | `DONE` | `go test -race ./internal/channel/telegram ./internal/hub` |
-| S3 | 统一 `Runner` 抽象（ACP 预留）、Codex Runner 与进度流式串联 | Codex + Leader 严审 | `DONE` | `go test -race ./internal/runner/... ./internal/hub` |
-| S4 | 全量 `-race`、独立临时环境 CLI 端到端实测、常青文档、笔记流转与清理 | Leader | `IN_PROGRESS` | `go test -race ./... && go vet ./... && npm run verify-notes` |
+| — | 待新需求对齐并确认方案后登记切片 | — | `IDLE` | `go test -race ./... && go vet ./... && npm run verify-notes` |
 
 ## 当前检查点与资源处置
 
-- S0–S3 已全部落地并通过宿主机 `go test -count=1 -race ./...`、`go vet ./...`（0 SKIP，零 `else`/零 `any`）；正在执行 S4 孤立二进制端到端实测、常青文档补齐与笔记流转。
+- 工作区干净，临时实测进程、临时目录与临时构建缓存均已清理。

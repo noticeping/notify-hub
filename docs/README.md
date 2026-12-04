@@ -4,6 +4,6 @@
 
 ## 文档清单
 
-1. **[ACTIVE.md](ACTIVE.md)**：全仓唯一滚动施工板，跟踪当前活跃任务的切片状态、验证命令与检查点（结案重置）。
-
-> 待新会话完成首版架构方案确认后，按需原地补齐精简常青文档（如 `architecture.md`、`operations.md`、`roadmap.md`），保持职责正交、只写当前生效事实。
+1. **[architecture.md](architecture.md)**：系统模块边界、SQLite 数据模型、Loopback HTTP API、Telegram 交互协议、Codex 集成与统一 ACP 预留契约。
+2. **[operations.md](operations.md)**：构建、配置与环境变量、守护进程启动、CLI 客户端用法、退出码与本地验证命令。
+3. **[ACTIVE.md](ACTIVE.md)**：全仓唯一滚动施工板，跟踪当前活跃任务的切片状态、验证命令与检查点（结案重置）。

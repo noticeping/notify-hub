@@ -1,0 +1,57 @@
+# Notify Hub 架构说明
+
+`notify-hub` 是单 Go 二进制的通用双向消息通知与人机协同网关，包含守护进程（`serve`）与轻量化 CLI 客户端（`send` / `ask` / `status`）。
+
+## 模块边界
+
+| 目录 | 职责 |
+| :--- | :--- |
+| `cmd/notify-hub` | CLI 入口（`serve` / `send` / `ask` / `status`）、信号优雅退出、守护进程组装 |
+| `internal/config` | JSON 配置加载、环境变量覆盖与系统入口一次性边界校验 |
+| `internal/store` | 纯 Go SQLite（`modernc.org/sqlite`，WAL 模式，单写连接）及 6 张表持久化 |
+| `internal/channel` | 通道抽象接口 `Channel` 与本地回退 `NoopChannel` |
+| `internal/channel/telegram` | 纯 `net/http` Telegram Bot 长轮询、白名单过滤、HTML 转义、分段与附件上传 |
+| `internal/runner` | 统一、协议无关的 Agent Runner 抽象与事件/权限审批契约（预留统一 ACP 扩展点） |
+| `internal/runner/codex` | 本机官方原版 `codex` CLI 子进程封装（`exec --json` / `exec ... resume --json`、进程组控制） |
+| `internal/hub` | 核心编排：通知下发、Ask 挂起与原子唤醒、Telegram 指令路由、会话与写并发互斥、流式进度节流 |
+| `internal/api` | Loopback HTTP JSON API（`net/http` `ServeMux` + 严格 `Bearer` Token 鉴权） |
+
+## SQLite 数据模型（6 张表）
+
+1. **`notifications`**：单向通知记录与投递状态（`pending` / `sent` / `failed`）。
+2. **`asks`**：阻塞式决策记录（短 ID `a_<10hex>`），通过 `WHERE id=? AND status='pending'` 原子流转到唯一终态（`answered` / `timeout` / `canceled` / `failed`）。
+3. **`sessions`**：Agent 会话索引（短 ID `s_<10hex>`，`agent`、`external_id`、`project`、`workdir`、`title`、`last_active_at`）。
+4. **`runs`**：单次任务执行记录（`running` / `succeeded` / `failed` / `canceled`）；启动时通过 `RecoverInterrupted` 清理上次异常中断遗留。
+5. **`chat_state`**：按 `chat_id` 持久化当前默认项目、活跃会话与默认沙箱模式，重启不丢上下文。
+6. **`message_links`**：`(channel, external_msg_id) -> (kind, target_id)` 映射，用于 Telegram Reply 精准路由到 `ask` 或 `run_result` 对应会话。
+
+## Loopback HTTP API
+
+仅允许绑定 `127.0.0.1` / `localhost` / `::1`；除 `GET /api/v1/health` 外，全部接口强制校验 `Authorization: Bearer <api_token>`。
+
+| 方法与路径 | 说明 |
+| :--- | :--- |
+| `GET /api/v1/health` | 健康检查，返回 `{"ok":true}` |
+| `POST /api/v1/notifications` | 发送单向通知（`title`/`body`、`level`：`info|warn|error|success`、`source`、`session_id`） |
+| `GET /api/v1/notifications?limit=20` | 查询最近通知（上限 100） |
+| `POST /api/v1/asks` | 创建阻塞式决策（`wait` 默认 `true` 同步等待，`false` 立即返回 `pending`） |
+| `GET /api/v1/asks/{id}` | 查询单条决策状态与结果 |
+| `POST /api/v1/asks/{id}/cancel` | 主动取消待决决策 |
+| `GET /api/v1/status` | 返回默认项目、项目白名单、通道名、待决 Ask 数、运行中任务数与最近会话 |
+
+## Telegram 交互协议
+
+- **安全与格式**：长轮询 `getUpdates`（零公网端口）；入口按 `allowed_chat_ids` 与 `allowed_user_ids` 白名单过滤；消息默认走 HTML 转义（`parse_mode: "HTML"`），`<= 3800` 字符单条发送，`3800–12000` 字符按换行分段发送，`> 12000` 字符发送头部摘要并上传 `output.md` 附件；错误文本与日志脱敏，绝不回显 `bot_token`。
+- **回调前缀**（均严格控制在 64 字节上限内）：`ask:<ask_id>:<idx>`、`proj:<project>`、`sess:<session_short_id>`、`stop:<run_id>`。
+- **指令集**：`/help`、`/projects`、`/sandbox [workspace-write|read-only]`、`/sessions`、`/use <id>`、`/bind <session_id> [project]`、`/new [project] <prompt>`、`/ro <prompt>`、`/resume-last <prompt>`、`/status`、`/stop`。
+- **防误触文本路由**：仅当用户点击 Ask 按钮或显式 **Reply** 该 Ask 消息时触发决策回复；Reply 某条任务结果消息（`run_result`）自动续接对应会话；其余普通文本一律发给当前活跃会话（若无则在默认项目新开），绝不误触发待决 Ask。
+
+## Codex 集成与未来统一 ACP 扩展契约
+
+- **当前 Codex Runner（`internal/runner/codex`）**：
+  - 仅调用本机未修改官方 `codex` 子进程：`exec --json -C <dir> -s <sandbox> ... -`（新会话）与 `exec -C <dir> -s <sandbox> ... resume --json [--last | <session_id>] -`（续接）。
+  - prompt 一律经 `stdin` 传入，子进程使用独立进程组（`Setpgid: true`），取消或超时先向进程组发 `SIGTERM`，3 秒宽限后发 `SIGKILL`；解析 JSONL 事件流（`thread.started` / `item.*` / `turn.completed` / `turn.failed`）并以 2.5 秒节流刷新进度卡片。
+  - 绝不读取 `~/.codex/` 内部目录或任何 OAuth/Auth 凭据文件；桌面会话通过 `/resume-last` 与 `/bind <session_id> [project]` 续接。
+- **未来统一 ACP 接入层（预留）**：
+  - `internal/runner.Runner` 已固定协议无关的统一事件类型（`EventSessionBound` / `EventProgress` / `EventMessage` / `EventError` / `EventCompleted`）与 `PermissionHandler` 回调签名。
+  - 后续引入 ACP 支持（如 `agy acp --stdio` 或其他 ACP 兼容 Agent）时，统一新增单一 `internal/runner/acp` 包实现 `runner.Runner`，通过配置声明官方原版 CLI 命令与参数接入，并将 ACP 的 `session/request_permission` 直接桥接到 Hub 的 `Ask()` 阻塞决策卡片，无需修改存储表结构与 Hub 主编排。

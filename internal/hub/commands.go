@@ -1,0 +1,370 @@
+package hub
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"notify-hub/internal/channel"
+	"notify-hub/internal/store"
+)
+
+type PromptRequest struct {
+	ChatID     string
+	Project    string
+	Workdir    string
+	SessionID  string
+	ExternalID string
+	Prompt     string
+	Sandbox    string
+	Mode       string
+}
+
+func (h *Hub) SetPromptHandler(fn func(context.Context, PromptRequest)) { h.promptHandler = fn }
+func (h *Hub) SetStopHandler(fn func(chatID, runID string) (string, bool)) {
+	h.stopHandler = fn
+}
+
+func (h *Hub) reply(ctx context.Context, chatID, text string) {
+	_, _ = h.ch.Send(ctx, channel.OutboundMessage{ChatID: chatID, Text: text})
+}
+
+func actorName(ev channel.InboundEvent) string {
+	if ev.Username != "" {
+		return ev.Username
+	}
+	return ev.UserID
+}
+
+func (h *Hub) chatState(chatID string) store.ChatState {
+	state, err := h.store.GetChatState(chatID)
+	if err != nil {
+		state = store.ChatState{
+			ChatID:         chatID,
+			ActiveProject:  h.cfg.DefaultProject,
+			DefaultSandbox: h.cfg.Codex.DefaultSandbox,
+		}
+	}
+	if state.ActiveProject == "" {
+		state.ActiveProject = h.cfg.DefaultProject
+	}
+	if state.DefaultSandbox == "" {
+		state.DefaultSandbox = h.cfg.Codex.DefaultSandbox
+	}
+	return state
+}
+
+func (h *Hub) saveChatState(state store.ChatState) {
+	state.UpdatedAt = time.Now().Unix()
+	_ = h.store.UpsertChatState(state)
+}
+
+func (h *Hub) HandleInbound(ctx context.Context, ev channel.InboundEvent) {
+	if ev.CallbackID != "" {
+		h.handleCallback(ctx, ev)
+		return
+	}
+	text := strings.TrimSpace(ev.Text)
+	if text == "" {
+		return
+	}
+	if strings.HasPrefix(text, "/") {
+		h.handleCommand(ctx, ev, text)
+		return
+	}
+	state := h.chatState(ev.ChatID)
+	if ev.ReplyToMsgID != "" {
+		link, err := h.store.GetMessageLink(ev.Channel, ev.ReplyToMsgID)
+		if err == nil && link.Kind == "ask" {
+			_, updated, _ := h.ResolveAsk(ctx, link.TargetID, "", text, actorName(ev))
+			if !updated {
+				h.reply(ctx, ev.ChatID, "该决策已结束")
+				return
+			}
+			h.reply(ctx, ev.ChatID, "已收到回复")
+			return
+		}
+		if err == nil && link.Kind == "run_result" {
+			session, err := h.store.GetSession(link.TargetID)
+			if err == nil {
+				h.dispatchSession(ctx, ev.ChatID, session, text, "resume", state.DefaultSandbox)
+				return
+			}
+		}
+	}
+	if state.ActiveSessionID != "" {
+		session, err := h.store.GetSession(state.ActiveSessionID)
+		if err == nil {
+			h.dispatchSession(ctx, ev.ChatID, session, text, "resume", state.DefaultSandbox)
+			return
+		}
+	}
+	h.dispatchProject(ctx, ev.ChatID, state.ActiveProject, text, "new", state.DefaultSandbox)
+}
+
+func (h *Hub) handleCallback(ctx context.Context, ev channel.InboundEvent) {
+	parts := strings.SplitN(ev.CallbackData, ":", 3)
+	answer := "该请求已结束"
+	if len(parts) > 1 {
+		switch parts[0] {
+		case "ask":
+			if len(parts) == 3 {
+				ask, err := h.store.GetAsk(parts[1])
+				index, parseErr := strconv.Atoi(parts[2])
+				if err == nil && parseErr == nil && index >= 0 && index < len(ask.Options) {
+					_, updated, resolveErr := h.ResolveAsk(ctx, ask.ID, ask.Options[index], "", actorName(ev))
+					if updated && resolveErr == nil {
+						answer = "已提交"
+					}
+				}
+			}
+		case "proj":
+			if _, ok := h.cfg.Projects[parts[1]]; ok {
+				state := h.chatState(ev.ChatID)
+				state.ActiveProject = parts[1]
+				h.saveChatState(state)
+				answer = "已切换项目：" + parts[1]
+			}
+		case "sess":
+			session, err := h.store.GetSession(parts[1])
+			if err == nil {
+				state := h.chatState(ev.ChatID)
+				state.ActiveSessionID = session.ID
+				state.ActiveProject = session.Project
+				h.saveChatState(state)
+				answer = "已切换会话：" + session.ID
+			}
+		case "stop":
+			if h.stopHandler == nil {
+				answer = "没有可中止的任务"
+				break
+			}
+			if msg, ok := h.stopHandler(ev.ChatID, parts[1]); ok {
+				answer = msg
+				break
+			}
+			answer = "没有可中止的任务"
+		}
+	}
+	_ = h.ch.AnswerCallback(ctx, ev.CallbackID, answer)
+}
+
+func (h *Hub) handleCommand(ctx context.Context, ev channel.InboundEvent, text string) {
+	fields := strings.Fields(text)
+	cmd := strings.SplitN(strings.TrimPrefix(fields[0], "/"), "@", 2)[0]
+	arg := ""
+	if len(fields) > 1 {
+		arg = strings.TrimSpace(strings.TrimPrefix(text, fields[0]))
+	}
+	state := h.chatState(ev.ChatID)
+	switch cmd {
+	case "help":
+		h.reply(ctx, ev.ChatID, "可用命令：\n/projects - 切换项目\n/sandbox [workspace-write|read-only] - 查看或设置默认沙箱\n/sessions - 查看最近会话\n/use <id> - 切换活跃会话\n/bind <session_id> [project] - 绑定桌面会话\n/new [project] <prompt> - 新开任务\n/ro <prompt> - 单次只读执行\n/resume-last <prompt> - 续接最近会话\n/status - 查看状态\n/stop - 中止运行中任务")
+	case "projects":
+		names := make([]string, 0, len(h.cfg.Projects))
+		for name := range h.cfg.Projects {
+			names = append(names, name)
+		}
+		if len(names) == 0 {
+			h.reply(ctx, ev.ChatID, "暂未配置项目")
+			return
+		}
+		sort.Strings(names)
+		buttons := make([][]channel.Button, 0, len(names))
+		lines := make([]string, 0, len(names))
+		for _, name := range names {
+			label := name
+			if name == state.ActiveProject {
+				label += " (默认)"
+			}
+			lines = append(lines, label)
+			buttons = append(buttons, []channel.Button{{Text: name, Data: "proj:" + name}})
+		}
+		_, _ = h.ch.Send(ctx, channel.OutboundMessage{ChatID: ev.ChatID, Text: strings.Join(lines, "\n"), Buttons: buttons})
+	case "sandbox":
+		if arg == "" {
+			h.reply(ctx, ev.ChatID, state.DefaultSandbox)
+			return
+		}
+		if arg != "read-only" && arg != "workspace-write" {
+			h.reply(ctx, ev.ChatID, "无效沙箱，仅支持 workspace-write 或 read-only")
+			return
+		}
+		state.DefaultSandbox = arg
+		h.saveChatState(state)
+		h.reply(ctx, ev.ChatID, "默认沙箱已切换为："+arg)
+	case "use":
+		if arg == "" {
+			h.reply(ctx, ev.ChatID, "用法：/use <short_id|session_id>")
+			return
+		}
+		session, err := h.store.GetSession(arg)
+		if err != nil {
+			session, err = h.store.FindSessionByExternalID(arg)
+		}
+		if err != nil {
+			h.reply(ctx, ev.ChatID, "未找到会话")
+			return
+		}
+		state.ActiveSessionID = session.ID
+		state.ActiveProject = session.Project
+		h.saveChatState(state)
+		h.reply(ctx, ev.ChatID, fmt.Sprintf("已切换活跃会话：%s (%s)", session.ID, session.Project))
+	case "bind":
+		parts := strings.Fields(arg)
+		if len(parts) == 0 {
+			h.reply(ctx, ev.ChatID, "用法：/bind <session_id> [project]")
+			return
+		}
+		project := state.ActiveProject
+		if len(parts) > 1 {
+			project = parts[1]
+		}
+		workdir, ok := h.cfg.Projects[project]
+		if !ok {
+			h.reply(ctx, ev.ChatID, "未知项目，请先用 /projects 查看白名单")
+			return
+		}
+		session, err := h.store.FindSessionByExternalID(parts[0])
+		if err != nil {
+			id, idErr := newID("s")
+			if idErr != nil {
+				h.reply(ctx, ev.ChatID, "绑定失败")
+				return
+			}
+			now := time.Now().Unix()
+			session = store.Session{
+				ID:           id,
+				Agent:        "codex",
+				ExternalID:   parts[0],
+				Project:      project,
+				Workdir:      workdir,
+				CreatedAt:    now,
+				LastActiveAt: now,
+			}
+			if createErr := h.store.CreateSession(session); createErr != nil {
+				h.reply(ctx, ev.ChatID, "绑定失败")
+				return
+			}
+		}
+		state.ActiveSessionID = session.ID
+		state.ActiveProject = session.Project
+		h.saveChatState(state)
+		h.reply(ctx, ev.ChatID, fmt.Sprintf("已绑定会话：%s -> %s (%s)", session.ID, session.ExternalID, session.Project))
+	case "sessions":
+		sessions, _ := h.store.ListSessions(10)
+		if len(sessions) == 0 {
+			h.reply(ctx, ev.ChatID, "暂无已记录会话")
+			return
+		}
+		lines := make([]string, 0, len(sessions))
+		buttons := make([][]channel.Button, 0, len(sessions))
+		for _, session := range sessions {
+			title := session.Title
+			if title == "" {
+				title = session.ExternalID
+			}
+			title = shortenTitle(title, 32)
+			active := ""
+			if session.ID == state.ActiveSessionID {
+				active = " [当前]"
+			}
+			lines = append(lines, fmt.Sprintf("%s %s %s%s", session.ID, session.Project, title, active))
+			buttons = append(buttons, []channel.Button{{Text: session.ID, Data: "sess:" + session.ID}})
+		}
+		_, _ = h.ch.Send(ctx, channel.OutboundMessage{ChatID: ev.ChatID, Text: strings.Join(lines, "\n"), Buttons: buttons})
+	case "status":
+		asks, _ := h.store.ListPendingAsks()
+		h.reply(ctx, ev.ChatID, fmt.Sprintf("项目：%s\n会话：%s\n沙箱：%s\n待决 Ask：%d", state.ActiveProject, state.ActiveSessionID, state.DefaultSandbox, len(asks)))
+	case "stop":
+		if h.stopHandler == nil {
+			h.reply(ctx, ev.ChatID, "没有可中止的任务")
+			return
+		}
+		msg, ok := h.stopHandler(ev.ChatID, "")
+		if !ok {
+			msg = "没有可中止的任务"
+		}
+		h.reply(ctx, ev.ChatID, msg)
+	case "new":
+		project, prompt := state.ActiveProject, arg
+		first, rest, _ := strings.Cut(arg, " ")
+		if _, ok := h.cfg.Projects[first]; ok && strings.TrimSpace(rest) != "" {
+			project, prompt = first, strings.TrimSpace(rest)
+		}
+		if strings.TrimSpace(prompt) == "" {
+			h.reply(ctx, ev.ChatID, "用法：/new [project] <prompt>")
+			return
+		}
+		h.dispatchProject(ctx, ev.ChatID, project, prompt, "new", state.DefaultSandbox)
+	case "ro":
+		if strings.TrimSpace(arg) == "" {
+			h.reply(ctx, ev.ChatID, "用法：/ro <prompt>")
+			return
+		}
+		if state.ActiveSessionID != "" {
+			session, err := h.store.GetSession(state.ActiveSessionID)
+			if err == nil {
+				h.dispatchSession(ctx, ev.ChatID, session, arg, "resume", "read-only")
+				return
+			}
+		}
+		h.dispatchProject(ctx, ev.ChatID, state.ActiveProject, arg, "new", "read-only")
+	case "resume-last":
+		if strings.TrimSpace(arg) == "" {
+			h.reply(ctx, ev.ChatID, "用法：/resume-last <prompt>")
+			return
+		}
+		h.dispatchProject(ctx, ev.ChatID, state.ActiveProject, arg, "resume_last", state.DefaultSandbox)
+	default:
+		h.reply(ctx, ev.ChatID, "未知命令，发送 /help 查看可用命令")
+	}
+}
+
+func (h *Hub) dispatchProject(ctx context.Context, chatID, project, prompt, mode, sandbox string) {
+	if h.promptHandler == nil {
+		h.reply(ctx, chatID, "Codex Runner 未启用")
+		return
+	}
+	workdir, ok := h.cfg.Projects[project]
+	if !ok {
+		h.reply(ctx, chatID, "请先用 /projects 选择项目")
+		return
+	}
+	h.promptHandler(ctx, PromptRequest{
+		ChatID:  chatID,
+		Project: project,
+		Workdir: workdir,
+		Prompt:  prompt,
+		Sandbox: sandbox,
+		Mode:    mode,
+	})
+}
+
+func (h *Hub) dispatchSession(ctx context.Context, chatID string, session store.Session, prompt, mode, sandbox string) {
+	if h.promptHandler == nil {
+		h.reply(ctx, chatID, "Codex Runner 未启用")
+		return
+	}
+	h.promptHandler(ctx, PromptRequest{
+		ChatID:     chatID,
+		Project:    session.Project,
+		Workdir:    session.Workdir,
+		SessionID:  session.ID,
+		ExternalID: session.ExternalID,
+		Prompt:     prompt,
+		Sandbox:    sandbox,
+		Mode:       mode,
+	})
+}
+
+func shortenTitle(text string, limit int) string {
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
+	}
+	return string(runes[:limit]) + "…"
+}

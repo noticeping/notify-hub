@@ -14,11 +14,13 @@ import (
 )
 
 type Hub struct {
-	cfg         config.Config
-	store       *store.Store
-	ch          channel.Channel
-	mu          sync.Mutex
-	pendingAsks map[string]chan store.Ask
+	cfg           config.Config
+	store         *store.Store
+	ch            channel.Channel
+	mu            sync.Mutex
+	pendingAsks   map[string]chan store.Ask
+	promptHandler func(context.Context, PromptRequest)
+	stopHandler   func(chatID, runID string) (string, bool)
 }
 
 type NotifyInput struct {

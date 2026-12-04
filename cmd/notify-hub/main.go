@@ -12,11 +12,13 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"notify-hub/internal/api"
 	"notify-hub/internal/channel"
+	"notify-hub/internal/channel/telegram"
 	"notify-hub/internal/config"
 	"notify-hub/internal/hub"
 	"notify-hub/internal/store"
@@ -66,16 +68,32 @@ func serve(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	ch := &channel.NoopChannel{}
+	var ch channel.Channel = &channel.NoopChannel{}
+	if cfg.Telegram.BotToken != "" {
+		ch = telegram.New(cfg.Telegram)
+	}
 	core := hub.New(cfg, database, ch)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	go ch.Start(ctx, func(channel.InboundEvent) {})
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
+		stop()
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	var inbound sync.WaitGroup
+	startDone := make(chan struct{})
+	defer func() {
+		stop()
+		<-startDone
+		inbound.Wait()
+	}()
+	go func() {
+		defer close(startDone)
+		_ = ch.Start(ctx, func(ev channel.InboundEvent) {
+			inbound.Add(1)
+			go func() { defer inbound.Done(); core.HandleInbound(ctx, ev) }()
+		})
+	}()
 	server := &http.Server{Handler: api.NewServer(core, cfg.APIToken), ReadHeaderTimeout: 5 * time.Second}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(listener) }()

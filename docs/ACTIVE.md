@@ -10,10 +10,10 @@
 | :--- | :--- | :--- | :--- | :--- |
 | S0 | 固化合规红线到 `AGENTS.md`、更新施工板、落地架构提案笔记 | Leader | `DONE` | `npm run verify-notes` |
 | S1 | Go 模块、配置、SQLite 存储、Notify/Ask 核心、Loopback API 与 CLI | Codex + Leader 严审 | `DONE` | `go test -race ./internal/config ./internal/store ./internal/hub ./internal/api ./cmd/notify-hub` |
-| S2 | Telegram 长轮询通道、HTML 转义/分段/附件与指令路由 | Codex + Leader 严审 | `IN_PROGRESS` | `go test -race ./internal/channel/telegram ./internal/hub` |
-| S3 | 统一 `Runner` 抽象（ACP 预留）、Codex Runner 与进度流式串联 | Codex + Leader 严审 | `PENDING` | `go test -race ./internal/runner/... ./internal/hub` |
+| S2 | Telegram 长轮询通道、HTML 转义/分段/附件与指令路由 | Codex + Leader 严审 | `DONE` | `go test -race ./internal/channel/telegram ./internal/hub` |
+| S3 | 统一 `Runner` 抽象（ACP 预留）、Codex Runner 与进度流式串联 | Codex + Leader 严审 | `IN_PROGRESS` | `go test -race ./internal/runner/... ./internal/hub` |
 | S4 | 全量 `-race`、独立临时环境 CLI 端到端实测、常青文档、笔记流转与清理 | Leader | `PENDING` | `go test -race ./... && go vet ./... && npm run verify-notes` |
 
 ## 当前检查点与资源处置
 
-- S0、S1 已完成并通过 `go test -race ./...` 与 `go vet ./...`；正在推进 S2（Telegram 通道与指令路由）。
+- S0、S1、S2 已完成并在宿主机通过 `go test -count=1 -race ./...` 与 `go vet ./...`（0 SKIP，零 `else`/零 `any`）；正在推进 S3（统一 Runner 抽象、Codex CLI Runner 与流式进度串联）。

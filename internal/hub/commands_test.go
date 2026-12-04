@@ -1,0 +1,128 @@
+package hub
+
+import (
+	"context"
+	"notify-hub/internal/channel"
+	"notify-hub/internal/config"
+	"notify-hub/internal/store"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type recordingChannel struct {
+	messages []channel.OutboundMessage
+	answers  []string
+}
+
+func (*recordingChannel) Name() string          { return "telegram" }
+func (*recordingChannel) DefaultChatID() string { return "1" }
+func (c *recordingChannel) Send(_ context.Context, m channel.OutboundMessage) (string, error) {
+	c.messages = append(c.messages, m)
+	return "m1", nil
+}
+func (*recordingChannel) Edit(context.Context, string, string, channel.OutboundMessage) error {
+	return nil
+}
+func (*recordingChannel) SendDocument(context.Context, channel.Document) (string, error) {
+	return "d1", nil
+}
+func (c *recordingChannel) AnswerCallback(_ context.Context, _, text string) error {
+	c.answers = append(c.answers, text)
+	return nil
+}
+func (*recordingChannel) Start(context.Context, func(channel.InboundEvent)) error { return nil }
+
+func TestInboundAskReplyAndNormalText(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "commands.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ch := &recordingChannel{}
+	h := New(config.Config{DefaultProject: "work", Projects: map[string]string{"work": "/work"}}, db, ch)
+	a, err := h.Ask(context.Background(), AskInput{Prompt: "choose", Options: []string{"yes", "no"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "telegram", ChatID: "1", CallbackID: "cb", CallbackData: "ask:" + a.ID + ":1"})
+	got, err := db.GetAsk(a.ID)
+	if err != nil || got.ReplyChoice != "no" || len(ch.answers) != 1 || ch.answers[0] != "已提交" {
+		t.Fatalf("ask=%+v answers=%v err=%v", got, ch.answers, err)
+	}
+	textAsk, err := h.Ask(context.Background(), AskInput{Prompt: "reply", Options: []string{"yes"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "telegram", ChatID: "1", ReplyToMsgID: textAsk.ExternalMsgID, Text: "free text"})
+	got, err = db.GetAsk(textAsk.ID)
+	if err != nil || got.ReplyText != "free text" {
+		t.Fatalf("reply ask=%+v err=%v", got, err)
+	}
+	pending, err := h.Ask(context.Background(), AskInput{Prompt: "still pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	h.SetPromptHandler(func(context.Context, PromptRequest) { count++ })
+	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "telegram", ChatID: "1", Text: "ordinary text"})
+	got, err = db.GetAsk(pending.ID)
+	if count != 1 || err != nil || got.Status != "pending" {
+		t.Fatalf("prompt count=%d", count)
+	}
+}
+
+func TestCommandsAndPreciseRunReply(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "commands.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ch := &recordingChannel{}
+	h := New(config.Config{DefaultProject: "work", Projects: map[string]string{"work": "/work", "other": "/other"}, Codex: config.CodexConfig{DefaultSandbox: "workspace-write"}}, db, ch)
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/projects"})
+	if len(ch.messages) != 1 || !strings.Contains(ch.messages[0].Text, "work") {
+		t.Fatal(ch.messages)
+	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", CallbackID: "p", CallbackData: "proj:other"})
+	state, _ := db.GetChatState("1")
+	if state.ActiveProject != "other" {
+		t.Fatal(state)
+	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/bind ext-1 work"})
+	sessions, err := db.ListSessions(10)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions=%v err=%v", sessions, err)
+	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", CallbackID: "s", CallbackData: "sess:" + sessions[0].ID})
+	state, _ = db.GetChatState("1")
+	if state.ActiveSessionID != sessions[0].ID {
+		t.Fatal(state)
+	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/sessions"})
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/use ext-1"})
+	var requests []PromptRequest
+	h.SetPromptHandler(func(_ context.Context, r PromptRequest) { requests = append(requests, r) })
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/new other fix it"})
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/ro inspect"})
+	state, _ = db.GetChatState("1")
+	if state.DefaultSandbox != "workspace-write" {
+		t.Fatal(state)
+	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/sandbox read-only"})
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/resume-last continue"})
+	if len(requests) != 3 || requests[0].Project != "other" || requests[1].Sandbox != "read-only" || requests[1].ExternalID != "ext-1" || requests[2].Mode != "resume_last" {
+		t.Fatalf("requests=%+v", requests)
+	}
+	if requests[0].SessionID != "" {
+		t.Fatalf("new request unexpectedly resumed a session: %+v", requests[0])
+	}
+	if err := db.PutMessageLink(store.MessageLink{Channel: "telegram", ExternalMsgID: "result-1", Kind: "run_result", TargetID: sessions[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "telegram", ChatID: "1", ReplyToMsgID: "result-1", Text: "continue target"})
+	last := requests[len(requests)-1]
+	if last.Mode != "resume" || last.SessionID != sessions[0].ID || last.ExternalID != "ext-1" || last.Sandbox != "read-only" {
+		t.Fatalf("reply=%+v", last)
+	}
+}

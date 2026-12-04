@@ -21,6 +21,9 @@ type PromptRequest struct {
 	Prompt     string
 	Sandbox    string
 	Mode       string
+	Model      string
+	Effort     string
+	FastMode   string
 }
 
 func (h *Hub) SetPromptHandler(fn func(context.Context, PromptRequest)) { h.promptHandler = fn }
@@ -60,6 +63,32 @@ func (h *Hub) chatState(chatID string) store.ChatState {
 func (h *Hub) saveChatState(state store.ChatState) {
 	state.UpdatedAt = time.Now().Unix()
 	_ = h.store.UpsertChatState(state)
+}
+
+func displaySetting(override, fallback string) string {
+	value, source := override, "覆盖"
+	if value == "" {
+		value, source = fallback, "默认"
+	}
+	if value == "" {
+		value = "Codex 默认"
+	}
+	return value + "（" + source + "）"
+}
+
+func (h *Hub) parameterStatus(state store.ChatState) string {
+	fastMode, source := h.cfg.Codex.FastMode, "默认"
+	if state.FastMode == "on" {
+		fastMode, source = true, "覆盖"
+	}
+	if state.FastMode == "off" {
+		fastMode, source = false, "覆盖"
+	}
+	fastValue := "关闭"
+	if fastMode {
+		fastValue = "开启"
+	}
+	return fmt.Sprintf("模型：%s\n思考等级：%s\nFast mode：%s（%s）", displaySetting(state.Model, h.cfg.Codex.Model), displaySetting(state.Effort, h.cfg.Codex.ReasoningEffort), fastValue, source)
 }
 
 func (h *Hub) HandleInbound(ctx context.Context, ev channel.InboundEvent) {
@@ -147,6 +176,9 @@ func (h *Hub) handleCallback(ctx context.Context, ev channel.InboundEvent) {
 				break
 			}
 			answer = "没有可中止的任务"
+		case "replace":
+			h.replaceRun(ctx, ev.ChatID, ev.CallbackID, parts[1])
+			return
 		}
 	}
 	_ = h.ch.AnswerCallback(ctx, ev.CallbackID, answer)
@@ -162,7 +194,7 @@ func (h *Hub) handleCommand(ctx context.Context, ev channel.InboundEvent, text s
 	state := h.chatState(ev.ChatID)
 	switch cmd {
 	case "help":
-		h.reply(ctx, ev.ChatID, "可用命令：\n/projects - 切换项目\n/sandbox [workspace-write|read-only] - 查看或设置默认沙箱\n/sessions - 查看最近会话\n/use <id> - 切换活跃会话\n/bind <session_id> [project] - 绑定桌面会话\n/new [project] <prompt> - 新开任务\n/ro <prompt> - 单次只读执行\n/resume-last <prompt> - 续接最近会话\n/status - 查看状态\n/stop - 中止运行中任务")
+		h.reply(ctx, ev.ChatID, h.parameterStatus(state)+"\n\n可用命令：\n/projects - 切换项目\n/sandbox [workspace-write|read-only] - 查看或设置默认沙箱\n/sessions - 查看最近会话\n/use <id> - 切换活跃会话\n/bind <session_id> [project] - 绑定桌面会话\n/new [project] <prompt> - 新开任务\n/ro <prompt> - 单次只读执行\n/resume_last <prompt> - 续接最近会话（兼容 /resume-last）\n/model [name|default] - 查看或设置模型\n/effort [low|medium|high|xhigh|default] - 查看或设置思考等级\n/fast [on|off|default] - 查看或设置 Fast mode\n/status - 查看状态\n/stop - 中止运行中任务")
 	case "projects":
 		names := make([]string, 0, len(h.cfg.Projects))
 		for name := range h.cfg.Projects {
@@ -279,7 +311,7 @@ func (h *Hub) handleCommand(ctx context.Context, ev channel.InboundEvent, text s
 	case "status":
 		asks, _ := h.store.ListPendingAsks()
 		snapshot, _ := h.Status(ctx)
-		h.reply(ctx, ev.ChatID, fmt.Sprintf("项目：%s\n会话：%s\n沙箱：%s\n待决 Ask：%d\n运行中任务：%d", state.ActiveProject, state.ActiveSessionID, state.DefaultSandbox, len(asks), snapshot.ActiveRuns))
+		h.reply(ctx, ev.ChatID, fmt.Sprintf("项目：%s\n会话：%s\n沙箱：%s\n待决 Ask：%d\n运行中任务：%d\n%s\n参数命令：/model /effort /fast", state.ActiveProject, state.ActiveSessionID, state.DefaultSandbox, len(asks), snapshot.ActiveRuns, h.parameterStatus(state)))
 	case "stop":
 		if h.stopHandler == nil {
 			h.reply(ctx, ev.ChatID, "没有可中止的任务")
@@ -315,11 +347,65 @@ func (h *Hub) handleCommand(ctx context.Context, ev channel.InboundEvent, text s
 		}
 		h.dispatchProject(ctx, ev.ChatID, state.ActiveProject, arg, "new", "read-only")
 	case "resume-last":
+		fallthrough
+	case "resume_last":
 		if strings.TrimSpace(arg) == "" {
-			h.reply(ctx, ev.ChatID, "用法：/resume-last <prompt>")
+			h.reply(ctx, ev.ChatID, "用法：/resume_last <prompt>")
 			return
 		}
 		h.dispatchProject(ctx, ev.ChatID, state.ActiveProject, arg, "resume_last", state.DefaultSandbox)
+	case "model":
+		if arg == "" {
+			h.reply(ctx, ev.ChatID, "模型："+displaySetting(state.Model, h.cfg.Codex.Model))
+			return
+		}
+		if arg == "default" {
+			state.Model = ""
+			h.saveChatState(state)
+			h.reply(ctx, ev.ChatID, "模型覆盖已清除，恢复为默认值")
+			return
+		}
+		state.Model = arg
+		h.saveChatState(state)
+		h.reply(ctx, ev.ChatID, "模型已切换为："+arg)
+	case "effort":
+		if arg == "" {
+			h.reply(ctx, ev.ChatID, "思考等级："+displaySetting(state.Effort, h.cfg.Codex.ReasoningEffort))
+			return
+		}
+		if arg == "default" {
+			state.Effort = ""
+			h.saveChatState(state)
+			h.reply(ctx, ev.ChatID, "思考等级覆盖已清除，恢复为默认值")
+			return
+		}
+		switch arg {
+		case "low", "medium", "high", "xhigh":
+			state.Effort = arg
+			h.saveChatState(state)
+			h.reply(ctx, ev.ChatID, "思考等级已切换为："+arg)
+		default:
+			h.reply(ctx, ev.ChatID, "用法：/effort [low|medium|high|xhigh|default]")
+		}
+	case "fast":
+		if arg == "" {
+			h.reply(ctx, ev.ChatID, strings.Split(h.parameterStatus(state), "\n")[2])
+			return
+		}
+		if arg == "default" {
+			state.FastMode = ""
+			h.saveChatState(state)
+			h.reply(ctx, ev.ChatID, "Fast mode 覆盖已清除，恢复为默认值")
+			return
+		}
+		switch arg {
+		case "on", "off":
+			state.FastMode = arg
+			h.saveChatState(state)
+			h.reply(ctx, ev.ChatID, "Fast mode 已切换为："+arg)
+		default:
+			h.reply(ctx, ev.ChatID, "用法：/fast [on|off|default]")
+		}
 	default:
 		h.reply(ctx, ev.ChatID, "未知命令，发送 /help 查看可用命令")
 	}
@@ -335,6 +421,7 @@ func (h *Hub) dispatchProject(ctx context.Context, chatID, project, prompt, mode
 		h.reply(ctx, chatID, "请先用 /projects 选择项目")
 		return
 	}
+	state := h.chatState(chatID)
 	h.promptHandler(ctx, PromptRequest{
 		ChatID:  chatID,
 		Project: project,
@@ -342,6 +429,9 @@ func (h *Hub) dispatchProject(ctx context.Context, chatID, project, prompt, mode
 		Prompt:  prompt,
 		Sandbox: sandbox,
 		Mode:    mode,
+		Model:   state.Model,
+		Effort:  state.Effort,
+		FastMode: state.FastMode,
 	})
 }
 
@@ -350,6 +440,7 @@ func (h *Hub) dispatchSession(ctx context.Context, chatID string, session store.
 		h.reply(ctx, chatID, "Codex Runner 未启用")
 		return
 	}
+	state := h.chatState(chatID)
 	h.promptHandler(ctx, PromptRequest{
 		ChatID:     chatID,
 		Project:    session.Project,
@@ -359,6 +450,9 @@ func (h *Hub) dispatchSession(ctx context.Context, chatID string, session store.
 		Prompt:     prompt,
 		Sandbox:    sandbox,
 		Mode:       mode,
+		Model:      state.Model,
+		Effort:     state.Effort,
+		FastMode:   state.FastMode,
 	})
 }
 

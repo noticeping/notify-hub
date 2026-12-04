@@ -194,7 +194,7 @@ sleep 30
 		if strings.Contains(item.msg.Text, "已有任务运行中") {
 			conflictReplied = true
 		}
-		if len(item.msg.Buttons) > 0 && len(item.msg.Buttons[0]) > 0 {
+		if len(item.msg.Buttons) > 0 && len(item.msg.Buttons[0]) > 0 && strings.HasPrefix(item.msg.Buttons[0][0].Data, "stop:") {
 			stopData = item.msg.Buttons[0][0].Data
 		}
 	}
@@ -221,5 +221,70 @@ sleep 30
 	ch.mu.Unlock()
 	if !strings.Contains(finalEdit.Text, "⛔ 已中止") || len(finalEdit.Buttons) != 0 || len(answers) != 1 || answers[0] != "已发送中止信号" {
 		t.Fatalf("finalEdit=%+v answers=%v", finalEdit, answers)
+	}
+}
+
+func TestRunnerFlowConflictReplaceButton(t *testing.T) {
+	startedFlag := filepath.Join(t.TempDir(), "started")
+	binary := writeFakeCodex(t, `
+prompt="$(cat)"
+if [ "$prompt" = "first blocking task" ]; then
+  printf '%s\n' '{"type":"thread.started","thread_id":"thread-first"}'
+  touch `+startedFlag+`
+  sleep 30
+  exit 0
+fi
+printf '%s\n' '{"type":"thread.started","thread_id":"thread-replaced"}' '{"type":"item.completed","item":{"type":"agent_message","text":"replaced done"}}' '{"type":"turn.completed"}'
+`)
+	h, _, ch := newFlowHub(t, binary, t.TempDir())
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "telegram", ChatID: "1", Text: "/new first blocking task"})
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(startedFlag); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(startedFlag); err != nil {
+		t.Fatal("first blocking task did not start")
+	}
+
+	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "telegram", ChatID: "1", Text: "/new replacement task"})
+
+	ch.mu.Lock()
+	replaceData := ""
+	for _, item := range ch.messages {
+		if len(item.msg.Buttons) > 0 && len(item.msg.Buttons[0]) > 0 && strings.HasPrefix(item.msg.Buttons[0][0].Data, "replace:") {
+			replaceData = item.msg.Buttons[0][0].Data
+		}
+	}
+	ch.mu.Unlock()
+	if replaceData == "" {
+		t.Fatal("expected replace button on conflict")
+	}
+
+	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "telegram", ChatID: "1", CallbackID: "cb-replace", CallbackData: replaceData})
+
+	select {
+	case <-firstDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first task did not stop")
+	}
+
+	ch.mu.Lock()
+	foundReplaced := false
+	for _, item := range ch.messages {
+		if item.msg.Text == "replaced done" {
+			foundReplaced = true
+		}
+	}
+	ch.mu.Unlock()
+	if !foundReplaced {
+		t.Fatalf("expected replacement task output, messages=%+v", ch.messages)
 	}
 }

@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,10 +23,19 @@ func newTestHub(t *testing.T) (*Hub, *store.Store) {
 }
 
 func TestNotifyAndWaitedAskResolution(t *testing.T) {
-	h, database := newTestHub(t)
-	n, err := h.Notify(context.Background(), NotifyInput{Source: "test", Level: "info", Title: "done"})
+	database, err := store.Open(filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
+	ch := &recordingChannel{}
+	h := New(config.Config{}, database, ch)
+	n, err := h.Notify(context.Background(), NotifyInput{Source: "ci", Level: "success", Title: "done", Body: "all green"})
 	if err != nil || n.Status != "sent" || n.ExternalMsgID == "" {
 		t.Fatalf("notification %+v err=%v", n, err)
+	}
+	if len(ch.messages) != 1 || !strings.Contains(ch.messages[0].Text, "✅ [ci] done\nall green") {
+		t.Fatalf("formatted notification = %+v", ch.messages)
 	}
 	type answer struct {
 		value store.Ask

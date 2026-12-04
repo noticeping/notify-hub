@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -101,6 +100,15 @@ type getUpdatesPayload struct {
 	AllowedUpdates []string `json:"allowed_updates"`
 }
 
+type botCommand struct {
+	Command     string `json:"command"`
+	Description string `json:"description"`
+}
+
+type setMyCommandsPayload struct {
+	Commands []botCommand `json:"commands"`
+}
+
 func keyboard(buttons [][]channel.Button) [][]inlineButton {
 	rows := make([][]inlineButton, 0, len(buttons))
 	for _, row := range buttons {
@@ -172,7 +180,7 @@ func (c *Client) send(ctx context.Context, msg channel.OutboundMessage, text str
 
 func (c *Client) Send(ctx context.Context, msg channel.OutboundMessage) (string, error) {
 	if msg.HTML == "" && utf8.RuneCountInString(msg.Text) > maxSplitLen {
-		summary := html.EscapeString(truncateRunes(msg.Text, summaryLen) + "\n\n[完整内容已作为附件发送]")
+		summary := renderMarkdownHTML(truncateRunes(msg.Text, summaryLen) + "\n\n[完整内容已作为附件发送]")
 		id, err := c.send(ctx, msg, summary, msg.Buttons)
 		if err != nil {
 			return "", err
@@ -189,7 +197,7 @@ func (c *Client) Send(ctx context.Context, msg channel.OutboundMessage) (string,
 				buttons = msg.Buttons
 			}
 			var err error
-			id, err = c.send(ctx, msg, html.EscapeString(part), buttons)
+			id, err = c.send(ctx, msg, renderMarkdownHTML(part), buttons)
 			if err != nil {
 				return "", err
 			}
@@ -277,6 +285,32 @@ func (c *Client) AnswerCallback(ctx context.Context, callbackID, text string) er
 	return err
 }
 
+func (c *Client) RegisterCommands(ctx context.Context) error {
+	rawBody, err := json.Marshal(setMyCommandsPayload{
+		Commands: []botCommand{
+			{Command: "help", Description: "查看命令清单与当前参数"},
+			{Command: "projects", Description: "切换默认项目"},
+			{Command: "sandbox", Description: "查看或切换默认沙箱模式"},
+			{Command: "sessions", Description: "查看并切换最近会话"},
+			{Command: "use", Description: "按 ID 切换活跃会话"},
+			{Command: "bind", Description: "绑定桌面 Codex 会话 UUID"},
+			{Command: "new", Description: "新开 Codex 任务"},
+			{Command: "ro", Description: "单次只读执行"},
+			{Command: "resume_last", Description: "续接本机最近 Codex 会话"},
+			{Command: "model", Description: "查看或设置模型"},
+			{Command: "effort", Description: "查看或设置思考等级"},
+			{Command: "fast", Description: "查看或开关 Fast 模式"},
+			{Command: "status", Description: "查看当前运行状态"},
+			{Command: "stop", Description: "中止当前运行中的任务"},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("telegram setMyCommands encode failed")
+	}
+	_, err = c.call(ctx, "setMyCommands", rawBody, false)
+	return err
+}
+
 type update struct {
 	UpdateID int64 `json:"update_id"`
 	Message  *struct {
@@ -310,6 +344,7 @@ type update struct {
 }
 
 func (c *Client) Start(ctx context.Context, onInbound func(channel.InboundEvent)) error {
+	_ = c.RegisterCommands(ctx)
 	offset := int64(0)
 	backoffs := []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 15 * time.Second}
 	failures := 0

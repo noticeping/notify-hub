@@ -17,6 +17,8 @@
     "profile": "",
     "model": "",
     "reasoning_effort": "",
+    "fast_mode": false,
+    "service_tier": "",
     "timeout_sec": 1800
   }
 }

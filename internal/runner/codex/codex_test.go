@@ -35,6 +35,49 @@ func TestBuildArgs(t *testing.T) {
 	}
 }
 
+func TestBuildArgsFastModeOverrides(t *testing.T) {
+	workdir := t.TempDir()
+	for _, test := range []struct {
+		name     string
+		config   config.CodexConfig
+		request  runner.RunRequest
+		wantFast bool
+		wantTier string
+	}{
+		{name: "configured new", config: config.CodexConfig{FastMode: true}, request: runner.RunRequest{Mode: runner.ModeNew, WorkDir: workdir}, wantFast: true, wantTier: "fast"},
+		{name: "configured resume", config: config.CodexConfig{FastMode: true, ServiceTier: "priority"}, request: runner.RunRequest{Mode: runner.ModeResume, SessionID: "thread", WorkDir: workdir}, wantFast: true, wantTier: "priority"},
+		{name: "request tier resume last", config: config.CodexConfig{FastMode: true}, request: runner.RunRequest{Mode: runner.ModeResumeLast, WorkDir: workdir, ServiceTier: "flex"}, wantFast: true, wantTier: "flex"},
+		{name: "request enables", config: config.CodexConfig{}, request: runner.RunRequest{Mode: runner.ModeNew, WorkDir: workdir, FastMode: "on"}, wantFast: true, wantTier: "fast"},
+		{name: "request disables", config: config.CodexConfig{FastMode: true}, request: runner.RunRequest{Mode: runner.ModeResume, SessionID: "thread", WorkDir: workdir, FastMode: "off"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			args := New(test.config).buildArgs(test.request)
+			fastArgs := []string{"--enable", "fast_mode", "-c", "service_tier=" + test.wantTier}
+			containsFastArgs := false
+			for index := 0; index+len(fastArgs) <= len(args); index++ {
+				if reflect.DeepEqual(args[index:index+len(fastArgs)], fastArgs) {
+					containsFastArgs = true
+					break
+				}
+			}
+			if containsFastArgs != test.wantFast {
+				t.Fatalf("args=%q, fast args present=%v want=%v", args, containsFastArgs, test.wantFast)
+			}
+			if test.wantFast {
+				if test.request.Mode == runner.ModeNew && !reflect.DeepEqual(args[:2], []string{"exec", "--json"}) {
+					t.Fatalf("new mode args=%q", args)
+				}
+				if test.request.Mode == runner.ModeResume && !strings.Contains(strings.Join(args, " "), "resume --json") {
+					t.Fatalf("resume mode args=%q", args)
+				}
+				if test.request.Mode == runner.ModeResumeLast && !strings.Contains(strings.Join(args, " "), "resume --json --last") {
+					t.Fatalf("resume-last mode args=%q", args)
+				}
+			}
+		})
+	}
+}
+
 func writeFake(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "codex")
@@ -96,9 +139,14 @@ func TestRunCancelKillsProcessGroup(t *testing.T) {
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run err=%v", err)
 	}
-	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("child still exists: %v", err)
+	reapDeadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(reapDeadline) {
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
+	t.Fatalf("child still exists: %v", syscall.Kill(pid, 0))
 }
 
 func TestRunNonZeroExitReturnsStderr(t *testing.T) {

@@ -33,6 +33,17 @@ func TestLoadDefaultsAndNormalizesProjects(t *testing.T) {
 	}
 }
 
+func TestLoadFastModeDefaultsServiceTier(t *testing.T) {
+	path := writeConfig(t, `{"listen":"127.0.0.1:8787","api_token":"local-test-token","db_path":"./data.db","codex":{"fast_mode":true}}`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Codex.FastMode || cfg.Codex.ServiceTier != "fast" {
+		t.Fatalf("unexpected fast mode config: %+v", cfg.Codex)
+	}
+}
+
 func TestLoadRejectsNonLoopbackAndUnknownProject(t *testing.T) {
 	for _, value := range []string{
 		`{"listen":"0.0.0.0:8787","api_token":"x","db_path":"x"}`,

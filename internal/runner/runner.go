@@ -18,14 +18,16 @@ const (
 )
 
 type RunRequest struct {
-	Mode      Mode
-	SessionID string
-	WorkDir   string
-	Prompt    string
-	Sandbox   Sandbox
-	Profile   string
-	Model     string
-	Effort    string
+	Mode        Mode
+	SessionID   string
+	WorkDir     string
+	Prompt      string
+	Sandbox     Sandbox
+	Profile     string
+	Model       string
+	Effort      string
+	FastMode    string
+	ServiceTier string
 }
 
 type EventKind string

@@ -20,6 +20,14 @@ type activeRun struct {
 	cancel    context.CancelFunc
 	stopped   bool
 	runID     string
+	done      chan struct{}
+}
+
+type pendingReplace struct {
+	chatID      string
+	req         PromptRequest
+	conflictKey string
+	createdAt   time.Time
 }
 
 func (h *Hub) AttachRunner(agent runner.Runner) {
@@ -37,14 +45,20 @@ func (h *Hub) handlePrompt(ctx context.Context, req PromptRequest) {
 		workdir:   req.Workdir,
 		sandbox:   req.Sandbox,
 		started:   time.Now(),
+		done:      make(chan struct{}),
 	}
 	h.mu.Lock()
-	for _, existing := range h.activeRuns {
+	for existingKey, existing := range h.activeRuns {
 		sameSession := req.SessionID != "" && existing.sessionID == req.SessionID
 		writeConflict := existing.workdir == req.Workdir && (req.Sandbox == "workspace-write" || existing.sandbox == "workspace-write")
 		if sameSession || writeConflict {
+			replaceID := h.savePendingReplaceLocked(req.ChatID, req, existingKey)
 			h.mu.Unlock()
-			h.reply(ctx, req.ChatID, "当前项目或会话已有任务运行中，可发送 /status 查看或 /stop 中止")
+			_, _ = h.ch.Send(ctx, channel.OutboundMessage{
+				ChatID:  req.ChatID,
+				Text:    "当前项目或会话已有任务运行中，可点击下方按钮中止当前任务并执行新指令，或发 /status 查看",
+				Buttons: [][]channel.Button{{{Text: "🛑 中止当前并执行这条", Data: "replace:" + replaceID}}},
+			})
 			return
 		}
 	}
@@ -55,6 +69,7 @@ func (h *Hub) handlePrompt(ctx context.Context, req PromptRequest) {
 		h.mu.Lock()
 		delete(h.activeRuns, reservationID)
 		h.mu.Unlock()
+		close(active.done)
 	}()
 
 	var session *store.Session
@@ -154,6 +169,9 @@ func (h *Hub) handlePrompt(ctx context.Context, req PromptRequest) {
 		WorkDir:   req.Workdir,
 		Prompt:    req.Prompt,
 		Sandbox:   runner.Sandbox(req.Sandbox),
+		Model:     req.Model,
+		Effort:    req.Effort,
+		FastMode:  req.FastMode,
 	}, func(event runner.Event) {
 		switch event.Kind {
 		case runner.EventSessionBound:
@@ -286,4 +304,61 @@ func (h *Hub) stopRun(chatID, runID string) (string, bool) {
 		selected.cancel()
 	}
 	return "已发送中止信号", true
+}
+
+func (h *Hub) savePendingReplaceLocked(chatID string, req PromptRequest, conflictKey string) string {
+	cutoff := time.Now().Add(-5 * time.Minute)
+	for id, item := range h.pendingReplaces {
+		if item.createdAt.Before(cutoff) {
+			delete(h.pendingReplaces, id)
+		}
+	}
+	id, _ := newID("p")
+	h.pendingReplaces[id] = pendingReplace{
+		chatID:      chatID,
+		req:         req,
+		conflictKey: conflictKey,
+		createdAt:   time.Now(),
+	}
+	return id
+}
+
+func (h *Hub) replaceRun(ctx context.Context, chatID, callbackID, replaceID string) {
+	h.mu.Lock()
+	item, ok := h.pendingReplaces[replaceID]
+	if ok && item.chatID == chatID {
+		delete(h.pendingReplaces, replaceID)
+	}
+	var conflictDone chan struct{}
+	if ok && item.chatID == chatID {
+		if active, exists := h.activeRuns[item.conflictKey]; exists && active.chatID == chatID {
+			active.stopped = true
+			if active.cancel != nil {
+				active.cancel()
+			}
+			conflictDone = active.done
+		}
+	}
+	h.mu.Unlock()
+	if !ok || item.chatID != chatID {
+		_ = h.ch.AnswerCallback(ctx, callbackID, "该替换请求已失效")
+		return
+	}
+	_ = h.ch.AnswerCallback(ctx, callbackID, "正在中止当前任务并切换...")
+	if conflictDone != nil {
+		timer := time.NewTimer(5 * time.Second)
+		select {
+		case <-conflictDone:
+			timer.Stop()
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		}
+	}
+	if h.promptHandler == nil {
+		h.reply(ctx, chatID, "Codex Runner 未启用")
+		return
+	}
+	h.promptHandler(ctx, item.req)
 }

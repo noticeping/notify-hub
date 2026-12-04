@@ -37,6 +37,13 @@ func (r *Runner) buildArgs(req runner.RunRequest) []string {
 	if effort == "" {
 		effort = r.cfg.ReasoningEffort
 	}
+	fastMode := r.cfg.FastMode
+	switch req.FastMode {
+	case "on":
+		fastMode = true
+	case "off":
+		fastMode = false
+	}
 	args := []string{"exec"}
 	if req.Mode == runner.ModeNew {
 		args = append(args, "--json")
@@ -56,6 +63,16 @@ func (r *Runner) buildArgs(req runner.RunRequest) []string {
 	}
 	if effort != "" {
 		args = append(args, "-c", "model_reasoning_effort="+effort)
+	}
+	if fastMode {
+		tier := req.ServiceTier
+		if tier == "" {
+			tier = r.cfg.ServiceTier
+		}
+		if tier == "" {
+			tier = "fast"
+		}
+		args = append(args, "--enable", "fast_mode", "-c", "service_tier="+tier)
 	}
 	if req.Mode == runner.ModeResume {
 		args = append(args, req.SessionID)

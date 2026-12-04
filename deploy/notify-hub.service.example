@@ -1,0 +1,15 @@
+[Unit]
+Description=Notify Hub bidirectional notification and agent gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/YOUR_USER/code/notify-hub
+ExecStart=/home/YOUR_USER/.local/bin/notify-hub serve --config /home/YOUR_USER/code/notify-hub/config.local.json
+Restart=on-failure
+RestartSec=3
+Environment=PATH=/home/YOUR_USER/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

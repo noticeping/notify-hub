@@ -125,4 +125,20 @@ func TestCommandsAndPreciseRunReply(t *testing.T) {
 	if last.Mode != "resume" || last.SessionID != sessions[0].ID || last.ExternalID != "ext-1" || last.Sandbox != "read-only" {
 		t.Fatalf("reply=%+v", last)
 	}
+
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/model gpt-test"})
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/effort high"})
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/fast on"})
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/resume_last check params"})
+	paramReq := requests[len(requests)-1]
+	if paramReq.Mode != "resume_last" || paramReq.Model != "gpt-test" || paramReq.Effort != "high" || paramReq.FastMode != "on" {
+		t.Fatalf("paramReq=%+v", paramReq)
+	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/model default"})
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/effort default"})
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/fast default"})
+	state, _ = db.GetChatState("1")
+	if state.Model != "" || state.Effort != "" || state.FastMode != "" {
+		t.Fatalf("reset state=%+v", state)
+	}
 }

@@ -25,9 +25,11 @@ import (
 	"notify-hub/internal/store"
 )
 
-func main() { os.Exit(run(os.Args[1:])) }
+func main() { os.Exit(runWithStdin(os.Args[1:], os.Stdin)) }
 
-func run(args []string) int {
+func run(args []string) int { return runWithStdin(args, os.Stdin) }
+
+func runWithStdin(args []string, stdin io.Reader) int {
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: notify-hub <serve|send|ask|status>")
 		return 1
@@ -36,9 +38,9 @@ func run(args []string) int {
 	case "serve":
 		return serve(args[1:])
 	case "send":
-		return send(args[1:])
+		return send(args[1:], stdin)
 	case "ask":
-		return ask(args[1:])
+		return ask(args[1:], stdin)
 	case "status":
 		return status(args[1:])
 	default:
@@ -148,16 +150,28 @@ func (c *clientFlags) resolve() (string, string, error) {
 	return strings.TrimRight(c.endpoint, "/"), c.token, nil
 }
 
-func send(args []string) int {
+func send(args []string, stdin io.Reader) int {
 	flags := flag.NewFlagSet("send", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	client := addClientFlags(flags)
 	title := flags.String("title", "", "notification title")
-	body := flags.String("body", "", "notification body")
+	body := flags.String("body", "", "notification body (use '-' to read from stdin)")
 	level := flags.String("level", "info", "notification level")
 	source := flags.String("source", "cli", "notification source")
 	session := flags.String("session", "", "session ID")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || (*title == "" && *body == "") {
+	if flags.Parse(args) != nil || flags.NArg() != 0 {
+		return 1
+	}
+	bodyText := *body
+	if bodyText == "-" {
+		raw, err := io.ReadAll(stdin)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		bodyText = strings.TrimRight(string(raw), "\r\n")
+	}
+	if strings.TrimSpace(*title) == "" && strings.TrimSpace(bodyText) == "" {
 		return 1
 	}
 	endpoint, token, err := client.resolve()
@@ -166,7 +180,7 @@ func send(args []string) int {
 		return 1
 	}
 	payload, _ := json.Marshal(map[string]string{
-		"title": *title, "body": *body, "level": *level, "source": *source, "session_id": *session,
+		"title": *title, "body": bodyText, "level": *level, "source": *source, "session_id": *session,
 	})
 	response, err := request(http.MethodPost, endpoint+"/api/v1/notifications", token, payload)
 	if err != nil {
@@ -182,16 +196,28 @@ func send(args []string) int {
 	return 0
 }
 
-func ask(args []string) int {
+func ask(args []string, stdin io.Reader) int {
 	flags := flag.NewFlagSet("ask", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	client := addClientFlags(flags)
-	prompt := flags.String("prompt", "", "question prompt")
+	prompt := flags.String("prompt", "", "question prompt (use '-' to read from stdin)")
 	options := flags.String("options", "", "comma-separated choices")
 	timeout := flags.Duration("timeout", 10*time.Minute, "ask timeout")
 	source := flags.String("source", "cli", "ask source")
 	jsonOutput := flags.Bool("json", false, "print JSON response")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || strings.TrimSpace(*prompt) == "" || *timeout <= 0 {
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *timeout <= 0 {
+		return 1
+	}
+	promptText := *prompt
+	if promptText == "-" {
+		raw, err := io.ReadAll(stdin)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		promptText = strings.TrimSpace(string(raw))
+	}
+	if strings.TrimSpace(promptText) == "" {
 		return 1
 	}
 	endpoint, token, err := client.resolve()
@@ -219,7 +245,7 @@ func ask(args []string) int {
 		TimeoutSec int64    `json:"timeout_sec"`
 		Wait       bool     `json:"wait"`
 	}{
-		Source: *source, Prompt: *prompt, Options: choices, TimeoutSec: timeoutSeconds, Wait: true,
+		Source: *source, Prompt: promptText, Options: choices, TimeoutSec: timeoutSeconds, Wait: true,
 	})
 	response, err := request(http.MethodPost, endpoint+"/api/v1/asks", token, payload)
 	if err != nil {

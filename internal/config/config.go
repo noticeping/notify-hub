@@ -33,6 +33,8 @@ type CodexConfig struct {
 	Profile         string `json:"profile"`
 	Model           string `json:"model"`
 	ReasoningEffort string `json:"reasoning_effort"`
+	FastMode        bool   `json:"fast_mode"`
+	ServiceTier     string `json:"service_tier"`
 	TimeoutSec      int    `json:"timeout_sec"`
 }
 
@@ -124,6 +126,9 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.Codex.DefaultSandbox == "" {
 		cfg.Codex.DefaultSandbox = "workspace-write"
+	}
+	if cfg.Codex.FastMode && cfg.Codex.ServiceTier == "" {
+		cfg.Codex.ServiceTier = "fast"
 	}
 	switch cfg.Codex.DefaultSandbox {
 	case "workspace-write", "read-only":

@@ -24,6 +24,7 @@ type Hub struct {
 	stopHandler      func(chatID, runID string) (string, bool)
 	runner           runner.Runner
 	activeRuns       map[string]*activeRun
+	pendingReplaces  map[string]pendingReplace
 	progressInterval time.Duration
 }
 
@@ -45,7 +46,15 @@ type StatusSnapshot struct {
 }
 
 func New(cfg config.Config, database *store.Store, ch channel.Channel) *Hub {
-	return &Hub{cfg: cfg, store: database, ch: ch, pendingAsks: make(map[string]chan store.Ask), activeRuns: make(map[string]*activeRun), progressInterval: 2500 * time.Millisecond}
+	return &Hub{
+		cfg:              cfg,
+		store:            database,
+		ch:               ch,
+		pendingAsks:      make(map[string]chan store.Ask),
+		activeRuns:       make(map[string]*activeRun),
+		pendingReplaces:  make(map[string]pendingReplace),
+		progressInterval: 2500 * time.Millisecond,
+	}
 }
 
 func newID(prefix string) (string, error) {
@@ -68,12 +77,24 @@ func (h *Hub) Notify(ctx context.Context, input NotifyInput) (store.Notification
 	if err := h.store.CreateNotification(n); err != nil {
 		return store.Notification{}, err
 	}
-	text := input.Title
+	icon := "ℹ️"
+	switch input.Level {
+	case "success":
+		icon = "✅"
+	case "warn":
+		icon = "⚠️"
+	case "error":
+		icon = "❌"
+	}
+	text := icon
+	if input.Source != "" {
+		text += " [" + input.Source + "]"
+	}
+	if input.Title != "" {
+		text += " " + input.Title
+	}
 	if input.Body != "" {
-		if text != "" {
-			text += "\n"
-		}
-		text += input.Body
+		text += "\n" + input.Body
 	}
 	msgID, sendErr := h.ch.Send(ctx, channel.OutboundMessage{ChatID: h.ch.DefaultChatID(), Text: text})
 	if sendErr == nil {

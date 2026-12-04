@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -159,5 +160,43 @@ func TestNotificationSessionRunChatStateAndMessageLinkCRUD(t *testing.T) {
 	gotLink, err := database.GetMessageLink(link.Channel, link.ExternalMsgID)
 	if err != nil || gotLink.Kind != "ask" || gotLink.CreatedAt != 2 {
 		t.Fatalf("message link %+v err=%v", gotLink, err)
+	}
+}
+
+func TestOpenMigratesChatStateColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE chat_state (
+		chat_id TEXT PRIMARY KEY, active_project TEXT NOT NULL, active_session_id TEXT NOT NULL,
+		default_sandbox TEXT NOT NULL, updated_at INTEGER NOT NULL
+	);
+	INSERT INTO chat_state VALUES ('chat-1', 'work', 'session-1', 'read-only', 12);`)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	database, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
+	state, err := database.GetChatState("chat-1")
+	if err != nil || state.ActiveProject != "work" || state.ActiveSessionID != "session-1" || state.DefaultSandbox != "read-only" || state.UpdatedAt != 12 {
+		t.Fatalf("migrated state=%+v err=%v", state, err)
+	}
+	state.Model, state.Effort, state.FastMode = "gpt-test", "high", "on"
+	if err := database.UpsertChatState(state); err != nil {
+		t.Fatal(err)
+	}
+	state, err = database.GetChatState("chat-1")
+	if err != nil || state.Model != "gpt-test" || state.Effort != "high" || state.FastMode != "on" {
+		t.Fatalf("updated state=%+v err=%v", state, err)
 	}
 }

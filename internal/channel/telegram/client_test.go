@@ -18,6 +18,16 @@ func TestFormatHelpers(t *testing.T) {
 	if got := renderHTML(channel.OutboundMessage{Text: "<x>"}); got != html.EscapeString("<x>") {
 		t.Fatal(got)
 	}
+	md := "说明 **加粗** 与 `a < b`\n```go\nif x < 1 && y > 0 {}\n```\n未闭合 `raw **keep"
+	gotMD := renderHTML(channel.OutboundMessage{Text: md})
+	wantMD := "说明 <b>加粗</b> 与 <code>a &lt; b</code>\n<pre><code>if x &lt; 1 &amp;&amp; y &gt; 0 {}</code></pre>\n未闭合 `raw **keep"
+	if gotMD != wantMD {
+		t.Fatalf("got:\n%s\nwant:\n%s", gotMD, wantMD)
+	}
+	unclosedFence := "```go\nx < 1"
+	if got := renderHTML(channel.OutboundMessage{Text: unclosedFence}); got != "```go\nx &lt; 1" {
+		t.Fatalf("unclosed fence got %q", got)
+	}
 	parts := splitText("ab\ncd\nef", 4)
 	if strings.Join(parts, "") != "ab\ncd\nef" || len(parts) < 2 {
 		t.Fatalf("parts: %#v", parts)
@@ -98,13 +108,21 @@ func TestStartUpdatesAndWhitelist(t *testing.T) {
 	if err != nil {
 		t.Skipf("loopback listener unavailable: %v", err)
 	}
+	commandsRegistered := make(chan []botCommand, 1)
 	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "setMyCommands") {
+			var cmdPayload setMyCommandsPayload
+			_ = json.NewDecoder(r.Body).Decode(&cmdPayload)
+			commandsRegistered <- cmdPayload.Commands
+			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+			return
+		}
 		var body struct {
 			Offset int64 `json:"offset"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		requests <- body.Offset
-		w.Header().Set("Content-Type", "application/json")
 		if body.Offset == 0 {
 			_, _ = w.Write([]byte(`{"ok":true,"result":[{"update_id":10,"message":{"message_id":7,"text":"hello","chat":{"id":1},"from":{"id":2,"username":"user"},"reply_to_message":{"message_id":6}}},{"update_id":11,"message":{"message_id":8,"text":"denied","chat":{"id":1},"from":{"id":9}}},{"update_id":12,"message":{"message_id":9,"text":"denied","chat":{"id":3},"from":{"id":2}}},{"update_id":13,"callback_query":{"id":"cb","data":"proj:work","from":{"id":2,"username":"user"},"message":{"message_id":9,"chat":{"id":1}}}}]}`))
 			return
@@ -135,5 +153,14 @@ func TestStartUpdatesAndWhitelist(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+	registered := <-commandsRegistered
+	if len(registered) == 0 {
+		t.Fatal("expected setMyCommands call")
+	}
+	for _, item := range registered {
+		if strings.Contains(item.Command, "-") || item.Command == "" {
+			t.Fatalf("invalid telegram command name: %q", item.Command)
+		}
 	}
 }

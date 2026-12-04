@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,7 +69,13 @@ func TestRunStatusSendAndAsk(t *testing.T) {
 	case <-time.After(time.Second * 2):
 		t.Fatal("ask command did not exit after answer")
 	}
-	if code := run(append([]string{"ask"}, append(args, "--prompt", "wait", "--timeout", "1s")...)); code != 2 {
-		t.Fatalf("timeout ask exit code %d", code)
+	if code := runWithStdin(append([]string{"send"}, append(args, "--title", "pipe", "--body", "-")...), strings.NewReader("from stdin\n")); code != 0 {
+		t.Fatalf("piped send exit code %d", code)
+	}
+	if items, err := database.ListNotifications(10); err != nil || len(items) != 2 || items[0].Body != "from stdin" {
+		t.Fatalf("piped notifications %+v err=%v", items, err)
+	}
+	if code := runWithStdin(append([]string{"ask"}, append(args, "--prompt", "-", "--timeout", "1s")...), strings.NewReader("stdin ask?\n")); code != 2 {
+		t.Fatalf("piped timeout ask exit code %d", code)
 	}
 }

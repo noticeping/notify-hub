@@ -13,9 +13,11 @@ type Config struct {
 	Listen         string            `json:"listen"`
 	APIToken       string            `json:"api_token"`
 	DBPath         string            `json:"db_path"`
+	Channel        string            `json:"channel"`
 	DefaultProject string            `json:"default_project"`
 	Projects       map[string]string `json:"projects"`
 	Telegram       TelegramConfig    `json:"telegram"`
+	Feishu         FeishuConfig      `json:"feishu"`
 	Codex          CodexConfig       `json:"codex"`
 }
 
@@ -25,6 +27,14 @@ type TelegramConfig struct {
 	AllowedUserIDs []int64 `json:"allowed_user_ids"`
 	PollTimeoutSec int     `json:"poll_timeout_sec"`
 	APIBaseURL     string  `json:"api_base_url"`
+}
+
+type FeishuConfig struct {
+	AppID          string   `json:"app_id"`
+	AppSecret      string   `json:"app_secret"`
+	AllowedChatIDs []string `json:"allowed_chat_ids"`
+	AllowedOpenIDs []string `json:"allowed_open_ids"`
+	APIBaseURL     string   `json:"api_base_url"`
 }
 
 type CodexConfig struct {
@@ -49,11 +59,14 @@ func read(path string) (Config, error) {
 	}
 	for name, target := range map[string]*string{
 		"NOTIFY_HUB_API_TOKEN":          &cfg.APIToken,
+		"NOTIFY_HUB_CHANNEL":            &cfg.Channel,
 		"NOTIFY_HUB_TELEGRAM_BOT_TOKEN": &cfg.Telegram.BotToken,
+		"NOTIFY_HUB_FEISHU_APP_ID":      &cfg.Feishu.AppID,
+		"NOTIFY_HUB_FEISHU_APP_SECRET":  &cfg.Feishu.AppSecret,
 		"NOTIFY_HUB_LISTEN":             &cfg.Listen,
 		"NOTIFY_HUB_DB_PATH":            &cfg.DBPath,
 	} {
-		if value, ok := os.LookupEnv(name); ok {
+		if value := os.Getenv(name); value != "" {
 			*target = value
 		}
 	}
@@ -147,8 +160,38 @@ func Load(path string) (Config, error) {
 	if cfg.Telegram.APIBaseURL == "" {
 		cfg.Telegram.APIBaseURL = "https://api.telegram.org"
 	}
-	if cfg.Telegram.BotToken != "" && len(cfg.Telegram.AllowedChatIDs) == 0 {
-		return Config{}, fmt.Errorf("telegram.allowed_chat_ids is required when bot_token is set")
+	if cfg.Feishu.APIBaseURL == "" {
+		cfg.Feishu.APIBaseURL = "https://open.feishu.cn"
+	}
+	switch cfg.Channel {
+	case "", "telegram", "feishu", "noop":
+	default:
+		return Config{}, fmt.Errorf("channel must be telegram, feishu or noop")
+	}
+	if cfg.Channel == "" {
+		cfg.Channel = "noop"
+		if cfg.Feishu.AppID != "" {
+			cfg.Channel = "feishu"
+		}
+		if cfg.Telegram.BotToken != "" {
+			cfg.Channel = "telegram"
+		}
+	}
+	if cfg.Channel == "telegram" {
+		if cfg.Telegram.BotToken == "" {
+			return Config{}, fmt.Errorf("telegram.bot_token is required when channel is telegram")
+		}
+		if len(cfg.Telegram.AllowedChatIDs) == 0 {
+			return Config{}, fmt.Errorf("telegram.allowed_chat_ids is required when channel is telegram")
+		}
+	}
+	if cfg.Channel == "feishu" {
+		if cfg.Feishu.AppID == "" || cfg.Feishu.AppSecret == "" {
+			return Config{}, fmt.Errorf("feishu.app_id and feishu.app_secret are required when channel is feishu")
+		}
+		if len(cfg.Feishu.AllowedChatIDs) == 0 {
+			return Config{}, fmt.Errorf("feishu.allowed_chat_ids is required when channel is feishu")
+		}
 	}
 	return cfg, nil
 }

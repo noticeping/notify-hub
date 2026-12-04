@@ -18,6 +18,7 @@ import (
 
 	"notify-hub/internal/api"
 	"notify-hub/internal/channel"
+	"notify-hub/internal/channel/feishu"
 	"notify-hub/internal/channel/telegram"
 	"notify-hub/internal/config"
 	"notify-hub/internal/hub"
@@ -72,8 +73,11 @@ func serve(args []string) int {
 		return 1
 	}
 	var ch channel.Channel = &channel.NoopChannel{}
-	if cfg.Telegram.BotToken != "" {
+	switch cfg.Channel {
+	case "telegram":
 		ch = telegram.New(cfg.Telegram)
+	case "feishu":
+		ch = feishu.New(cfg.Feishu)
 	}
 	core := hub.New(cfg, database, ch)
 	core.AttachRunner(codex.New(cfg.Codex))

@@ -72,3 +72,44 @@ func TestEnvironmentOverridesAndClientLoadSkipsProjects(t *testing.T) {
 		t.Fatal("full Load accepted missing project directory")
 	}
 }
+
+func TestChannelSelectionAndFeishuConfig(t *testing.T) {
+	feishuCfg, err := Load(writeConfig(t, `{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","channel":"feishu","feishu":{"app_id":"cli_a","app_secret":"sec","allowed_chat_ids":["oc_1"],"allowed_open_ids":["ou_1"]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if feishuCfg.Channel != "feishu" || feishuCfg.Feishu.APIBaseURL != "https://open.feishu.cn" {
+		t.Fatalf("unexpected feishu config: %+v", feishuCfg)
+	}
+
+	autoFeishu, err := Load(writeConfig(t, `{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","feishu":{"app_id":"cli_a","app_secret":"sec","allowed_chat_ids":["oc_1"]}}`))
+	if err != nil || autoFeishu.Channel != "feishu" {
+		t.Fatalf("auto feishu = %+v err=%v", autoFeishu, err)
+	}
+
+	autoNoop, err := Load(writeConfig(t, `{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db"}`))
+	if err != nil || autoNoop.Channel != "noop" {
+		t.Fatalf("auto noop = %+v err=%v", autoNoop, err)
+	}
+
+	t.Run("env_override", func(t *testing.T) {
+		t.Setenv("NOTIFY_HUB_CHANNEL", "feishu")
+		t.Setenv("NOTIFY_HUB_FEISHU_APP_ID", "cli_env")
+		t.Setenv("NOTIFY_HUB_FEISHU_APP_SECRET", "sec_env")
+		envCfg, err := Load(writeConfig(t, `{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","feishu":{"allowed_chat_ids":["oc_env"]}}`))
+		if err != nil || envCfg.Channel != "feishu" || envCfg.Feishu.AppID != "cli_env" || envCfg.Feishu.AppSecret != "sec_env" {
+			t.Fatalf("env feishu = %+v err=%v", envCfg, err)
+		}
+	})
+
+	for _, invalid := range []string{
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","channel":"unknown"}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","channel":"feishu","feishu":{"app_id":"cli_a","allowed_chat_ids":["oc_1"]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","channel":"feishu","feishu":{"app_id":"cli_a","app_secret":"sec"}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","channel":"telegram","telegram":{"allowed_chat_ids":[1]}}`,
+	} {
+		if _, err := Load(writeConfig(t, invalid)); err == nil {
+			t.Fatalf("Load(%s) unexpectedly succeeded", invalid)
+		}
+	}
+}

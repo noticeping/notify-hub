@@ -10,7 +10,8 @@
 | `internal/config` | JSON 配置加载、环境变量覆盖与系统入口一次性边界校验 |
 | `internal/store` | 纯 Go SQLite（`modernc.org/sqlite`，WAL 模式，单写连接）及 6 张表持久化 |
 | `internal/channel` | 通道抽象接口 `Channel` 与本地回退 `NoopChannel` |
-| `internal/channel/telegram` | 纯 `net/http` Telegram Bot 长轮询、白名单过滤、HTML 转义、分段与附件上传 |
+| `internal/channel/telegram` | 纯 `net/http` Telegram Bot 长轮询、白名单过滤、轻量 Markdown → HTML、分段与附件上传 |
+| `internal/channel/feishu` | 基于官方 `oapi-sdk-go/v3` 的飞书 WebSocket 长连接、交互卡片、3 秒内原生 Toast 回调、原地更新与文件上传 |
 | `internal/runner` | 统一、协议无关的 Agent Runner 抽象与事件/权限审批契约（预留统一 ACP 扩展点） |
 | `internal/runner/codex` | 本机官方原版 `codex` CLI 子进程封装（`exec --json` / `exec ... resume --json`、进程组控制） |
 | `internal/hub` | 核心编排：通知下发、Ask 挂起与原子唤醒、Telegram 指令路由、会话与写并发互斥、流式进度节流 |
@@ -45,6 +46,13 @@
 - **回调前缀**（均严格控制在 64 字节上限内）：`ask:<ask_id>:<idx>`、`proj:<project>`、`sess:<session_short_id>`、`stop:<run_id>`、`replace:<pending_id>`（同项目/同会话任务冲突时一键中止当前并切换执行新指令）。
 - **指令集**：`/help`、`/projects`、`/sandbox [workspace-write|read-only]`、`/sessions`、`/use <id>`、`/bind <session_id> [project]`、`/new [project] <prompt>`、`/ro <prompt>`、`/resume_last <prompt>`（兼容 `/resume-last`）、`/model [name|default]`、`/effort [low|medium|high|xhigh|default]`、`/fast [on|off|default]`、`/status`、`/stop`。
 - **防误触文本路由**：仅当用户点击 Ask 按钮或显式 **Reply** 该 Ask 消息时触发决策回复；Reply 某条任务结果消息（`run_result`）自动续接对应会话；其余普通文本一律发给当前活跃会话（若无则在默认项目新开），绝不误触发待决 Ask。
+
+## 飞书长连接通道（方案 A）
+
+- 通过 `channel: "feishu"` 切换启用（默认留空时自动探测 `telegram` → `feishu` → `noop`），实现同一个 `channel.Channel` 接口，完全复用 Hub 指令、Ask 阻塞决策、会话与 SQLite 存储。
+- **零公网端口**：使用飞书官方 Go SDK（`oapi-sdk-go/v3`）WebSocket 长连接订阅 `im.message.receive_v1`（私聊消息与 `parent_id` 引用回复）和 `card.action.trigger`（新版卡片交互回调）。
+- **交互卡片与回调约束**：单条/分段发送飞书交互卡片（原生渲染 Markdown 与按钮），超长（`> 12000` 字符）发送摘要卡片并上传 `output.md` 文件；通过 `PATCH /im/v1/messages/:message_id` 原地刷新进度与撤销按钮；按钮回调 2.5 秒内同步回收 `AnswerCallback` 文本作为原生 Toast 返回，严格满足飞书 3 秒回调超时上限。
+- **白名单与防重**：入口校验 `allowed_chat_ids` 与 `allowed_open_ids`、过滤 `sender_type == "bot"`，并按最近 256 条 `message_id` 去重防重推；错误信息对 `app_secret` 脱敏。
 
 ## Codex 集成与未来统一 ACP 扩展契约
 

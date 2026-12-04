@@ -2,6 +2,7 @@
   "listen": "127.0.0.1:8787",
   "api_token": "REPLACE_WITH_LOCAL_API_TOKEN",
   "db_path": "./data/notify-hub.db",
+  "channel": "telegram",
   "default_project": "notify-hub",
   "projects": {"notify-hub": "/home/sshUser/code/notify-hub"},
   "telegram": {
@@ -10,6 +11,13 @@
     "allowed_user_ids": [123456789],
     "poll_timeout_sec": 30,
     "api_base_url": "https://api.telegram.org"
+  },
+  "feishu": {
+    "app_id": "",
+    "app_secret": "",
+    "allowed_chat_ids": [],
+    "allowed_open_ids": [],
+    "api_base_url": "https://open.feishu.cn"
   },
   "codex": {
     "binary": "codex",

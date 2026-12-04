@@ -17,14 +17,19 @@ go build -o ~/.local/bin/notify-hub ./cmd/notify-hub
 - `listen`：本地 HTTP 监听地址，仅允许 loopback（`127.0.0.1`、`localhost`、`::1`）。
 - `api_token`：本地 HTTP API 的 Bearer Token。
 - `db_path`：SQLite 数据库文件路径（自动创建父目录，启用 WAL 模式，兼容旧库平滑迁移）。
+- `channel`：订阅通道选择，支持 `"telegram"`、`"feishu"`、`"noop"`（留空时自动按 `telegram` → `feishu` → `noop` 推导）。
 - `default_project` / `projects`：允许远程触发 Codex 的项目名称与绝对目录白名单。
-- `telegram`：`bot_token` 为空时自动回退到纯本地 `noop` 通道；非空时必须配置 `allowed_chat_ids`，并建议同时配置 `allowed_user_ids`。
+- `telegram`：`channel` 为 `telegram` 时必填 `bot_token` 与 `allowed_chat_ids`，建议同时配置 `allowed_user_ids`。
+- `feishu`：`channel` 为 `feishu` 时必填 `app_id`、`app_secret` 与 `allowed_chat_ids`，建议同时配置 `allowed_open_ids`（用户 `open_id`）；`api_base_url` 默认 `https://open.feishu.cn`。
 - `codex`：`binary`（默认 `codex`）、`default_sandbox`（`workspace-write` 或 `read-only`，默认 `workspace-write`）、可选 `profile` / `model` / `reasoning_effort` / `fast_mode` / `service_tier`、`timeout_sec`（默认 `1800`）。
 
-敏感字段支持环境变量覆盖（优先级高于配置文件）：
+敏感字段支持环境变量覆盖（优先级高于配置文件，空环境变量不覆盖）：
 
 - `NOTIFY_HUB_API_TOKEN`
+- `NOTIFY_HUB_CHANNEL`
 - `NOTIFY_HUB_TELEGRAM_BOT_TOKEN`
+- `NOTIFY_HUB_FEISHU_APP_ID`
+- `NOTIFY_HUB_FEISHU_APP_SECRET`
 - `NOTIFY_HUB_LISTEN`
 - `NOTIFY_HUB_DB_PATH`
 
@@ -99,6 +104,13 @@ notify-hub ask --config config.local.json \
    - 将对应项目目录加入 `projects` 白名单；离席前确保 tmux 中当前轮次已结束（建议退出旧 TUI），抄下 `/status` 中的 Session UUID；
    - 在手机发送 `/bind <UUID> <project>`（或若为最近会话直接发 `/resume_last <指令>`）即可续跑；
    - 回到电脑后在 tmux 执行 `codex resume <UUID>` 接回全部上下文。
+
+## 飞书后台一次性配置要点（零公网端口）
+
+1. 在飞书开放平台创建免费个人团队及「企业自建应用」，开启「机器人」能力；
+2. 开通权限：`im:message`、`im:message:send_as_bot`、`im:message.p2p_msg:readonly`、`im:resource`；
+3. 「事件与回调」中事件订阅与卡片回调均选择**使用长连接接收**，订阅事件 `im.message.receive_v1` 与回调 `card.action.trigger`（若保存长连接时提示未检测到活跃连接，先发布版本并启动一次 `notify-hub serve` 连上后再点保存）；
+4. 将 `channel` 设为 `"feishu"`，在本地忽略配置 `config.local.json` 中填入 `app_id`、`app_secret`、`allowed_chat_ids` 与 `allowed_open_ids`。
 
 ## 本地验证命令
 

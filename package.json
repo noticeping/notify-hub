@@ -1,0 +1,11 @@
+{
+  "name": "notify-hub-notes",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "verify-notes": "node scripts/notes/verify-agent-note-tree.ts && node scripts/notes/verify-agent-note-format.ts && node scripts/notes/verify-archived-agent-notes.ts"
+  }
+}

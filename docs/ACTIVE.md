@@ -1,14 +1,19 @@
-# 当前活跃任务：待方案讨论（项目初始化完成）
+# 当前活跃任务：Notify Hub v1（Codex + Telegram 双向网关与统一 ACP 预留）
 
-- **目标与分支**：在 `main` 上规划通用双向消息通知与人机协同网关（`notify-hub`），服务于任意项目、后台任务、运维告警与 AI Agent（Antigravity `agy` / Codex）；已初步确认首版手机端通道选用 **Telegram Bot**，并期望同时支持单向通知、阻塞式决策回复，以及手机主动发消息（新开任务 + 续接桌面会话）。尚未确认详细设计方案，当前仅保留脚手架与开发约定，待新会话完成需求对齐与方案确认后再启动编码。
-- **环境安全边界**：所有开发与隔离实测使用独立临时目录与随机回环端口，严禁触碰宿主机其他生产服务，公开记录零凭据。
+- **目标与分支**：在 `main` 上构建单 Go 二进制双向消息通知与人机协同网关 `notify-hub`，支持单向事件通知、阻塞式决策回复（Ask）及手机端通过 Telegram Bot 主动操盘本机原版 `codex`（新开任务、续接已记录会话、`/resume-last`、`/bind`），并在 `Runner` 接口层锁定未来统一 ACP 接入契约。
+- **环境安全边界**：所有开发与隔离实测使用独立临时目录与随机回环端口；Telegram 仅长轮询零公网端口；仅走本机未修改官方原版 CLI 子进程，零 OAuth/Auth 凭据接触；公开记录零真实凭据。
+- **协作参数（已确认）**：本地 `codex exec` 使用 `-p casa`、`-m gpt-6.2-astra`、`-c model_reasoning_effort=xhigh` 及 fast 模式。
 
 ## 切片进度表
 
 | 切片 | 范围 | 负责人 | 状态 | 验证命令 |
 | :--- | :--- | :--- | :--- | :--- |
-| — | 待新会话讨论并确认首版设计方案 | — | `IDLE` | `npm run verify-notes` |
+| S0 | 固化合规红线到 `AGENTS.md`、更新施工板、落地架构提案笔记 | Leader | `DONE` | `npm run verify-notes` |
+| S1 | Go 模块、配置、SQLite 存储、Notify/Ask 核心、Loopback API 与 CLI | Codex + Leader 严审 | `IN_PROGRESS` | `go test -race ./internal/config ./internal/store ./internal/hub ./internal/api ./cmd/notify-hub` |
+| S2 | Telegram 长轮询通道、HTML 转义/分段/附件与指令路由 | Codex + Leader 严审 | `PENDING` | `go test -race ./internal/channel/telegram ./internal/hub` |
+| S3 | 统一 `Runner` 抽象（ACP 预留）、Codex Runner 与进度流式串联 | Codex + Leader 严审 | `PENDING` | `go test -race ./internal/runner/... ./internal/hub` |
+| S4 | 全量 `-race`、独立临时环境 CLI 端到端实测、常青文档、笔记流转与清理 | Leader | `PENDING` | `go test -race ./... && go vet ./... && npm run verify-notes` |
 
 ## 当前检查点与资源处置
 
-- 已完成仓库初始化、[AGENTS.md](../AGENTS.md) 开发与协作守则移植及 `npm run verify-notes` 校验脚本接入，无代码改动、无临时资源残留。
+- 正在落地 S0 规范与架构提案笔记，无临时进程或临时文件残留。

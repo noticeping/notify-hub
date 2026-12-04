@@ -278,7 +278,8 @@ func (h *Hub) handleCommand(ctx context.Context, ev channel.InboundEvent, text s
 		_, _ = h.ch.Send(ctx, channel.OutboundMessage{ChatID: ev.ChatID, Text: strings.Join(lines, "\n"), Buttons: buttons})
 	case "status":
 		asks, _ := h.store.ListPendingAsks()
-		h.reply(ctx, ev.ChatID, fmt.Sprintf("项目：%s\n会话：%s\n沙箱：%s\n待决 Ask：%d", state.ActiveProject, state.ActiveSessionID, state.DefaultSandbox, len(asks)))
+		snapshot, _ := h.Status(ctx)
+		h.reply(ctx, ev.ChatID, fmt.Sprintf("项目：%s\n会话：%s\n沙箱：%s\n待决 Ask：%d\n运行中任务：%d", state.ActiveProject, state.ActiveSessionID, state.DefaultSandbox, len(asks), snapshot.ActiveRuns))
 	case "stop":
 		if h.stopHandler == nil {
 			h.reply(ctx, ev.ChatID, "没有可中止的任务")

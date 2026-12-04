@@ -10,17 +10,21 @@ import (
 
 	"notify-hub/internal/channel"
 	"notify-hub/internal/config"
+	"notify-hub/internal/runner"
 	"notify-hub/internal/store"
 )
 
 type Hub struct {
-	cfg           config.Config
-	store         *store.Store
-	ch            channel.Channel
-	mu            sync.Mutex
-	pendingAsks   map[string]chan store.Ask
-	promptHandler func(context.Context, PromptRequest)
-	stopHandler   func(chatID, runID string) (string, bool)
+	cfg              config.Config
+	store            *store.Store
+	ch               channel.Channel
+	mu               sync.Mutex
+	pendingAsks      map[string]chan store.Ask
+	promptHandler    func(context.Context, PromptRequest)
+	stopHandler      func(chatID, runID string) (string, bool)
+	runner           runner.Runner
+	activeRuns       map[string]*activeRun
+	progressInterval time.Duration
 }
 
 type NotifyInput struct {
@@ -37,10 +41,11 @@ type StatusSnapshot struct {
 	Channel        string          `json:"channel"`
 	PendingAsks    int             `json:"pending_asks"`
 	RecentSessions []store.Session `json:"recent_sessions"`
+	ActiveRuns     int             `json:"active_runs"`
 }
 
 func New(cfg config.Config, database *store.Store, ch channel.Channel) *Hub {
-	return &Hub{cfg: cfg, store: database, ch: ch, pendingAsks: make(map[string]chan store.Ask)}
+	return &Hub{cfg: cfg, store: database, ch: ch, pendingAsks: make(map[string]chan store.Ask), activeRuns: make(map[string]*activeRun), progressInterval: 2500 * time.Millisecond}
 }
 
 func newID(prefix string) (string, error) {
@@ -97,12 +102,16 @@ func (h *Hub) Status(context.Context) (StatusSnapshot, error) {
 	if err != nil {
 		return StatusSnapshot{}, err
 	}
+	h.mu.Lock()
+	activeRuns := len(h.activeRuns)
+	h.mu.Unlock()
 	return StatusSnapshot{
 		DefaultProject: h.cfg.DefaultProject,
 		Projects:       projects,
 		Channel:        h.ch.Name(),
 		PendingAsks:    len(tasks),
 		RecentSessions: sessions,
+		ActiveRuns:     activeRuns,
 	}, nil
 }
 

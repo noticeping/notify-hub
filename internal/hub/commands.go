@@ -77,6 +77,16 @@ func displaySetting(override, fallback string) string {
 	return value + "（" + source + "）"
 }
 
+func effectiveProfile(override, fallback string) string {
+	if override == "none" {
+		return ""
+	}
+	if override != "" {
+		return override
+	}
+	return fallback
+}
+
 func displayProfile(override, fallback string) string {
 	if override == "none" {
 		return "无（覆盖）"
@@ -382,25 +392,28 @@ func (h *Hub) handleCommand(ctx context.Context, ev channel.InboundEvent, text s
 			h.reply(ctx, ev.ChatID, "Profile："+displayProfile(state.Profile, h.cfg.Codex.Profile))
 			return
 		}
-		if arg == "default" {
-			state.Profile = ""
-			h.saveChatState(state)
-			h.reply(ctx, ev.ChatID, "Profile 覆盖已清除，恢复为默认值")
-			return
-		}
-		if arg == "none" {
-			state.Profile = "none"
-			h.saveChatState(state)
-			h.reply(ctx, ev.ChatID, "已禁用 -p 参数，将使用 Codex 默认配置")
-			return
-		}
 		if len(strings.Fields(arg)) != 1 {
 			h.reply(ctx, ev.ChatID, "用法：/profile [name|none|default]")
 			return
 		}
-		state.Profile = arg
+		prevEffective := effectiveProfile(state.Profile, h.cfg.Codex.Profile)
+		replyMsg := "Profile 已切换为：" + arg
+		nextProfile := arg
+		switch arg {
+		case "default":
+			nextProfile = ""
+			replyMsg = "Profile 覆盖已清除，恢复为默认值"
+		case "none":
+			nextProfile = "none"
+			replyMsg = "已禁用 -p 参数，将使用 Codex 默认配置"
+		}
+		state.Profile = nextProfile
+		if effectiveProfile(nextProfile, h.cfg.Codex.Profile) != prevEffective && state.ActiveSessionID != "" {
+			state.ActiveSessionID = ""
+			replyMsg += "\n已自动解绑旧活跃会话，下条消息将使用新 Profile 开启新会话"
+		}
 		h.saveChatState(state)
-		h.reply(ctx, ev.ChatID, "Profile 已切换为："+arg)
+		h.reply(ctx, ev.ChatID, replyMsg)
 	case "model":
 		if arg == "" {
 			h.reply(ctx, ev.ChatID, "模型："+displaySetting(state.Model, h.cfg.Codex.Model))

@@ -127,6 +127,19 @@ func TestCommandsAndPreciseRunReply(t *testing.T) {
 	}
 
 	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/profile casa"})
+	state, _ = db.GetChatState("1")
+	if state.ActiveSessionID != "" {
+		t.Fatalf("expected /profile switch to clear active session, got %+v", state)
+	}
+	if _, err := db.GetSession(sessions[0].ID); err != nil {
+		t.Fatalf("expected old session preserved in store, err=%v", err)
+	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/use ext-1"})
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/profile casa"})
+	state, _ = db.GetChatState("1")
+	if state.ActiveSessionID != sessions[0].ID {
+		t.Fatalf("expected same effective profile to keep active session, got %+v", state)
+	}
 	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/model gpt-test"})
 	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/effort high"})
 	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/fast on"})

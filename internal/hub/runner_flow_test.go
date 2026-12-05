@@ -341,3 +341,19 @@ sleep 30
 		t.Fatalf("expected terminal edit after heartbeat stop, got %+v", lastEdit)
 	}
 }
+
+func TestRunnerFlowProviderMismatchHint(t *testing.T) {
+	binary := writeFakeCodex(t, `
+cat >/dev/null
+echo 'Error: thread/resume failed: modelProviderNotConfigured' >&2
+exit 1
+`)
+	h, _, ch := newFlowHub(t, binary, t.TempDir())
+	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "telegram", ChatID: "1", Text: "/new test"})
+	ch.mu.Lock()
+	last := ch.messages[len(ch.messages)-1].msg.Text
+	ch.mu.Unlock()
+	if !strings.Contains(last, "modelProviderNotConfigured") || !strings.Contains(last, "/new") {
+		t.Fatalf("expected provider mismatch guidance, got %q", last)
+	}
+}

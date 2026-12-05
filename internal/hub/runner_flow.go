@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -313,6 +314,9 @@ func (h *Hub) handlePrompt(ctx context.Context, req PromptRequest) {
 	}
 	if status == "failed" {
 		finalText = "执行失败：" + errText
+		if strings.Contains(errText, "modelProviderNotConfigured") {
+			finalText += "\n\n提示：该历史会话绑定了其他 model provider，请发送 /new <内容> 使用当前 Profile 开启新会话，或用 /profile 切回原配置。"
+		}
 	}
 	if finalText == "" && status == "succeeded" {
 		finalText = "任务已完成（无文本输出）"

@@ -160,7 +160,7 @@ func TestMCPConfigDefaultsEnvAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfCfg.MCP.WakeEmail.Provider != "cloudflare_temp_email" || cfCfg.MCP.WakeEmail.APIBaseURL != "https://mail-api.example.com" || cfCfg.MCP.WakeEmail.APIKey != "cf_jwt_env" || cfCfg.MCP.WakeEmail.CustomAuth != "site_pw" {
+	if cfCfg.MCP.WakeEmail.Provider != "cloudflare_temp_email" || cfCfg.MCP.WakeEmail.APIBaseURL != "https://mail-api.example.com" || cfCfg.MCP.WakeEmail.APIKey != "cf_jwt_env" || cfCfg.MCP.WakeEmail.CustomAuth != "site_pw" || cfCfg.MCP.WakeEmail.ReplyHint != "回复请通过飞书 NotifyHub 发给我。" {
 		t.Fatalf("unexpected cf wake_email config: %+v", cfCfg.MCP.WakeEmail)
 	}
 }

@@ -40,7 +40,8 @@
       "api_key": "REPLACE_WITH_RESEND_API_KEY_OR_ADDRESS_JWT",
       "custom_auth": "",
       "from": "bot@example.com",
-      "to": "your-handle@muse.ai"
+      "to": "your-handle@muse.ai",
+      "reply_hint": "回复请通过飞书 NotifyHub 发给我。"
     }
   }
 }

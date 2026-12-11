@@ -58,6 +58,7 @@ type WakeEmailConfig struct {
 	CustomAuth string `json:"custom_auth"`
 	From       string `json:"from"`
 	To         string `json:"to"`
+	ReplyHint  string `json:"reply_hint"`
 }
 
 type MCPConfig struct {
@@ -241,6 +242,10 @@ func Load(path string) (Config, error) {
 	}
 	cfg.MCP.WakeEmail.From = strings.TrimSpace(cfg.MCP.WakeEmail.From)
 	cfg.MCP.WakeEmail.To = strings.TrimSpace(cfg.MCP.WakeEmail.To)
+	cfg.MCP.WakeEmail.ReplyHint = strings.TrimSpace(cfg.MCP.WakeEmail.ReplyHint)
+	if cfg.MCP.WakeEmail.ReplyHint == "" {
+		cfg.MCP.WakeEmail.ReplyHint = "回复请通过飞书 NotifyHub 发给我。"
+	}
 	if cfg.MCP.WakeEmail.Enabled {
 		if cfg.MCP.WakeEmail.APIKey == "" {
 			return Config{}, fmt.Errorf("mcp.wake_email.api_key is required when wake_email is enabled")

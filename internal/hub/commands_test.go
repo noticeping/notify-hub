@@ -265,12 +265,19 @@ func TestWakeEmailTriggeredForDefaultAgentInboxOnly(t *testing.T) {
 	h.AttachWakeEmail(mailer.NewResend(cfg.MCP.WakeEmail))
 
 	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "feishu", ChatID: "1", UserID: "ou_1", Text: "/muse 检查今日邮件\n并整理摘要"})
-	if len(sent) != 1 || sent[0].Subject != "检查今日邮件 并整理摘要" || sent[0].Text != "检查今日邮件\n并整理摘要" || !strings.Contains(ch.messages[len(ch.messages)-1].Text, "发送唤醒邮件") {
+	wantBody := "检查今日邮件\n并整理摘要\n\n回复请通过飞书 NotifyHub 发给我。"
+	if len(sent) != 1 || sent[0].Subject != "检查今日邮件 并整理摘要" || sent[0].Text != wantBody || !strings.Contains(ch.messages[len(ch.messages)-1].Text, "发送唤醒邮件") {
 		t.Fatalf("sent=%+v msgs=%+v", sent, ch.messages)
 	}
 
+	h.cfg.MCP.WakeEmail.ReplyHint = "none"
+	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "feishu", ChatID: "1", UserID: "ou_1", Text: "/muse 纯原话测试"})
+	if len(sent) != 2 || sent[1].Text != "纯原话测试" {
+		t.Fatalf("expected reply_hint=none to omit suffix, sent=%+v", sent)
+	}
+
 	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "feishu", ChatID: "1", UserID: "ou_1", Text: "/inbox @other 不发唤醒邮件"})
-	if len(sent) != 1 {
+	if len(sent) != 2 {
 		t.Fatalf("expected non-default agent not to trigger wake email, sent=%+v", sent)
 	}
 
@@ -280,7 +287,7 @@ func TestWakeEmailTriggeredForDefaultAgentInboxOnly(t *testing.T) {
 		t.Fatalf("expected failure receipt, got %+v", ch.messages[len(ch.messages)-1])
 	}
 	pending, err := db.CountPendingInbox("muse")
-	if err != nil || pending != 2 {
-		t.Fatalf("expected both muse messages persisted in inbox, pending=%d err=%v", pending, err)
+	if err != nil || pending != 3 {
+		t.Fatalf("expected all muse messages persisted in inbox, pending=%d err=%v", pending, err)
 	}
 }

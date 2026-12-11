@@ -551,7 +551,15 @@ func (h *Hub) enqueueAndReplyInbox(ctx context.Context, ev channel.InboundEvent,
 	wakeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	subject := shortenTitle(strings.Join(strings.Fields(msg.Text), " "), 40)
-	if _, err := h.wakeEmail.Send(wakeCtx, subject, msg.Text); err != nil {
+	hint := strings.TrimSpace(h.cfg.MCP.WakeEmail.ReplyHint)
+	if hint == "" {
+		hint = "回复请通过飞书 NotifyHub 发给我。"
+	}
+	body := msg.Text
+	if hint != "none" {
+		body += "\n\n" + hint
+	}
+	if _, err := h.wakeEmail.Send(wakeCtx, subject, body); err != nil {
 		h.reply(ctx, ev.ChatID, fmt.Sprintf("📥 已投入 %s 收件箱（%s），但邮件唤醒失败：%s", msg.Agent, msg.ID, err.Error()))
 		return
 	}

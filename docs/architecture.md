@@ -8,23 +8,25 @@
 | :--- | :--- |
 | `cmd/notify-hub` | CLI 入口（`serve` / `send` / `ask` / `status`）、信号优雅退出、守护进程组装 |
 | `internal/config` | JSON 配置加载、环境变量覆盖与系统入口一次性边界校验 |
-| `internal/store` | 纯 Go SQLite（`modernc.org/sqlite`，WAL 模式，单写连接）及 6 张表持久化 |
+| `internal/store` | 纯 Go SQLite（`modernc.org/sqlite`，WAL 模式，单写连接）及 7 张表持久化 |
 | `internal/channel` | 通道抽象接口 `Channel` 与本地回退 `NoopChannel` |
 | `internal/channel/telegram` | 纯 `net/http` Telegram Bot 长轮询、白名单过滤、轻量 Markdown → HTML、分段与附件上传 |
 | `internal/channel/feishu` | 基于官方 `oapi-sdk-go/v3` 的飞书 WebSocket 长连接、交互卡片、3 秒内原生 Toast 回调、原地更新与文件上传 |
 | `internal/runner` | 统一、协议无关的 Agent Runner 抽象与事件/权限审批契约（预留统一 ACP 扩展点） |
 | `internal/runner/codex` | 本机官方原版 `codex` CLI 子进程封装（`exec --json` / `exec ... resume --json`、进程组控制） |
-| `internal/hub` | 核心编排：通知下发、Ask 挂起与原子唤醒、Telegram 指令路由、会话与写并发互斥、流式进度节流 |
+| `internal/hub` | 核心编排：通知下发、Ask 挂起与原子唤醒/短等、指令路由、外部 Agent 收件箱、会话与写并发互斥、流式进度节流 |
 | `internal/api` | Loopback HTTP JSON API（`net/http` `ServeMux` + 严格 `Bearer` Token 鉴权） |
+| `internal/mcp` | 可选 Remote MCP（Streamable HTTP JSON-RPC 2.0）服务端，独立 `Bearer` Token 鉴权，向云端 Agent 暴露通知/Ask/收件箱 7 个工具 |
 
-## SQLite 数据模型（6 张表）
+## SQLite 数据模型（7 张表）
 
 1. **`notifications`**：单向通知记录与投递状态（`pending` / `sent` / `failed`）。
 2. **`asks`**：阻塞式决策记录（短 ID `a_<10hex>`），通过 `WHERE id=? AND status='pending'` 原子流转到唯一终态（`answered` / `timeout` / `canceled` / `failed`）。
 3. **`sessions`**：Agent 会话索引（短 ID `s_<10hex>`，`agent`、`external_id`、`project`、`workdir`、`title`、`last_active_at`）。
 4. **`runs`**：单次任务执行记录（`running` / `succeeded` / `failed` / `canceled`）；启动时通过 `RecoverInterrupted` 清理上次异常中断遗留。
 5. **`chat_state`**：按 `chat_id` 持久化当前默认项目、活跃会话、默认沙箱模式及聊天级参数覆盖（`profile`、`model`、`effort`、`fast_mode`），启动自动兼容旧库加列，重启不丢上下文。
-6. **`message_links`**：`(channel, external_msg_id) -> (kind, target_id)` 映射，用于 Telegram Reply 精准路由到 `ask` 或 `run_result` 对应会话。
+6. **`message_links`**：`(channel, external_msg_id) -> (kind, target_id)` 映射，用于飞书/Telegram Reply 精准路由到 `ask`、`run_result` 对应会话，或 `inbox` 对应外部 Agent 收件箱。
+7. **`inbox_messages`**：外部 Agent 收件箱消息队列（短 ID `m_<10hex>`，`agent`、`channel`、`chat_id`、`sender`、`text`、`reply_to_msg_id`、`status`：`pending|acked`、`created_at`、`acked_at`），承载「手机端 → 云端 Agent」的指令与引用回复。
 
 ## Loopback HTTP API
 
@@ -44,8 +46,8 @@
 
 - **安全与格式**：长轮询 `getUpdates`（零公网端口），启动时自动调用 `setMyCommands` 注册 `/` 菜单；入口按 `allowed_chat_ids` 与 `allowed_user_ids` 白名单过滤；消息走轻量 Markdown → 安全 HTML 渲染（`parse_mode: "HTML"`，支持围栏代码块、行内代码、加粗，未闭合标记安全转义），`<= 3800` 字符单条发送，`3800–12000` 字符按换行分段发送，`> 12000` 字符发送头部摘要并上传 `output.md` 附件；通知自动带级别图标（✅/⚠️/❌/ℹ️）与 `[source]` 来源标签；错误文本与日志脱敏，绝不回显 `bot_token`。
 - **回调前缀**（均严格控制在 64 字节上限内）：`ask:<ask_id>:<idx>`、`proj:<project>`、`sess:<session_short_id>`、`stop:<run_id>`、`replace:<pending_id>`（同项目/同会话任务冲突时一键中止当前并切换执行新指令）。
-- **指令集**：`/help`、`/projects`、`/sandbox [workspace-write|read-only]`、`/sessions`、`/use <id>`、`/bind <session_id> [project]`、`/new [project] <prompt>`、`/ro <prompt>`、`/resume_last <prompt>`（兼容 `/resume-last`）、`/profile [name|none|default]`、`/model [name|default]`、`/effort [low|medium|high|xhigh|default]`、`/fast [on|off|default]`、`/status`、`/stop`。
-- **防误触文本路由**：仅当用户点击 Ask 按钮或显式 **Reply** 该 Ask 消息时触发决策回复；Reply 某条任务结果消息（`run_result`）自动续接对应会话；其余普通文本一律发给当前活跃会话（若无则在默认项目新开），绝不误触发待决 Ask。
+- **指令集**：`/help`、`/projects`、`/sandbox [workspace-write|read-only]`、`/sessions`、`/use <id>`、`/bind <session_id> [project]`、`/new [project] <prompt>`、`/ro <prompt>`、`/resume_last <prompt>`（兼容 `/resume-last`）、`/profile [name|none|default]`、`/model [name|default]`、`/effort [low|medium|high|xhigh|default]`、`/fast [on|off|default]`、`/muse <内容>`、`/inbox [clear|@agent <内容>|<内容>]`、`/status`、`/stop`。
+- **防误触文本路由**：仅当用户点击 Ask 按钮或显式 **Reply** 该 Ask 消息时触发决策回复；Reply `run_result` 消息自动续接对应会话；Reply 开启了 `allow_reply` 的外部 Agent 通知卡片（`kind=inbox`）自动投入对应 Agent 收件箱；其余普通文本一律发给当前活跃会话（若无则在默认项目新开），绝不误触发待决 Ask。
 
 ## 飞书长连接通道（方案 A）
 
@@ -53,6 +55,16 @@
 - **零公网端口**：使用飞书官方 Go SDK（`oapi-sdk-go/v3`）WebSocket 长连接订阅 `im.message.receive_v1`（私聊消息与 `parent_id` 引用回复）、`card.action.trigger`（新版卡片交互回调）和 `application.bot.menu_v6`（机器人底部自定义菜单事件，自动映射 `event_key` 为 `/` 指令）。
 - **交互卡片与回调约束**：单条/分段发送飞书交互卡片（原生渲染 Markdown 与按钮），超长（`> 12000` 字符）发送摘要卡片并上传 `output.md` 文件；通过 `PATCH /im/v1/messages/:message_id` 原地刷新进度与撤销按钮；按钮回调 2.5 秒内同步回收 `AnswerCallback` 文本作为原生 Toast 返回，严格满足飞书 3 秒回调超时上限。
 - **白名单与防重**：入口校验 `allowed_chat_ids` 与 `allowed_open_ids`、过滤 `sender_type == "bot"`，并按最近 256 条 `message_id` 去重防重推；错误信息对 `app_secret` 脱敏。
+
+## Remote MCP（Streamable HTTP）外部 Agent 双向桥接
+
+- **隔离挂载与安全边界**：`notify-hub` 进程继续强制仅监听本机回环地址（`127.0.0.1` / `localhost` / `::1`）；当 `mcp.enabled: true` 时在根多路复用器额外挂载 `POST/DELETE /mcp`（由 `internal/mcp` 提供），使用独立 `mcp.token` 鉴权（与本地 `api_token` 严格隔离，互不可用）。公网接入由外部 HTTPS 反代**仅暴露 `/mcp`**，绝不反代 `/api/v1/*`。
+- **Streamable HTTP 协议**：零新增第三方依赖实现 JSON-RPC 2.0：`POST /mcp` 支持 `initialize`（协商版本并返回 `Mcp-Session-Id`）、`notifications/initialized`（返回 `202 Accepted`）、`ping`、`tools/list`、`tools/call`；`GET /mcp` 显式返回 `405 Method Not Allowed` 与 `Allow: POST, DELETE`；`DELETE /mcp` 返回 `204 No Content`。
+- **7 个工具与防超时设计**：
+  - `notify_send`：发送通知卡片到当前通道，默认 `allow_reply: true`（在 `message_links` 建立 `inbox` 引用回复路由）。
+  - `ask_create` / `ask_get` / `ask_cancel`：`ask_create` 强制异步（`wait=false`）立刻返回 `ask_id` 规避云端工具调用超时；`ask_get` 支持 `wait_sec`（0–25 秒上限）短长轮询，通过 `Hub.WaitAsk` 在用户点击飞书/Telegram 按钮时即时唤醒。
+  - `inbox_pull` / `inbox_ack`：按先进先出顺序拉取并确认用户在飞书/Telegram 通过 `/muse`、`/inbox` 或引用回复投入的指令。
+  - `hub_status`：仅返回通道名、默认 Agent、待决 Ask 数与收件箱待拉取数，不暴露本机项目绝对路径或 Codex 会话目录。
 
 ## Codex 集成与未来统一 ACP 扩展契约
 

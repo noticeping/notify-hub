@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 type Config struct {
@@ -19,6 +20,7 @@ type Config struct {
 	Telegram       TelegramConfig    `json:"telegram"`
 	Feishu         FeishuConfig      `json:"feishu"`
 	Codex          CodexConfig       `json:"codex"`
+	MCP            MCPConfig         `json:"mcp"`
 }
 
 type TelegramConfig struct {
@@ -48,6 +50,12 @@ type CodexConfig struct {
 	TimeoutSec      int    `json:"timeout_sec"`
 }
 
+type MCPConfig struct {
+	Enabled      bool   `json:"enabled"`
+	Token        string `json:"token"`
+	DefaultAgent string `json:"default_agent"`
+}
+
 func read(path string) (Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -63,6 +71,7 @@ func read(path string) (Config, error) {
 		"NOTIFY_HUB_TELEGRAM_BOT_TOKEN": &cfg.Telegram.BotToken,
 		"NOTIFY_HUB_FEISHU_APP_ID":      &cfg.Feishu.AppID,
 		"NOTIFY_HUB_FEISHU_APP_SECRET":  &cfg.Feishu.AppSecret,
+		"NOTIFY_HUB_MCP_TOKEN":          &cfg.MCP.Token,
 		"NOTIFY_HUB_LISTEN":             &cfg.Listen,
 		"NOTIFY_HUB_DB_PATH":            &cfg.DBPath,
 	} {
@@ -192,6 +201,13 @@ func Load(path string) (Config, error) {
 		if len(cfg.Feishu.AllowedChatIDs) == 0 {
 			return Config{}, fmt.Errorf("feishu.allowed_chat_ids is required when channel is feishu")
 		}
+	}
+	cfg.MCP.DefaultAgent = strings.TrimSpace(cfg.MCP.DefaultAgent)
+	if cfg.MCP.DefaultAgent == "" {
+		cfg.MCP.DefaultAgent = "muse"
+	}
+	if cfg.MCP.Enabled && cfg.MCP.Token == "" {
+		return Config{}, fmt.Errorf("mcp.token is required when mcp is enabled")
 	}
 	return cfg, nil
 }

@@ -18,9 +18,9 @@ type Hub struct {
 	cfg              config.Config
 	store            *store.Store
 	ch               channel.Channel
-	mu               sync.Mutex
-	pendingAsks      map[string]chan store.Ask
-	promptHandler    func(context.Context, PromptRequest)
+	mu                sync.Mutex
+	askWaiters        map[string][]chan store.Ask
+	promptHandler     func(context.Context, PromptRequest)
 	stopHandler      func(chatID, runID string) (string, bool)
 	runner            runner.Runner
 	activeRuns        map[string]*activeRun
@@ -30,11 +30,12 @@ type Hub struct {
 }
 
 type NotifyInput struct {
-	Source    string
-	Level     string
-	Title     string
-	Body      string
-	SessionID string
+	Source       string
+	Level        string
+	Title        string
+	Body         string
+	SessionID    string
+	ReplyToInbox bool
 }
 
 type StatusSnapshot struct {
@@ -42,6 +43,7 @@ type StatusSnapshot struct {
 	Projects       []string        `json:"projects"`
 	Channel        string          `json:"channel"`
 	PendingAsks    int             `json:"pending_asks"`
+	PendingInbox   int             `json:"pending_inbox"`
 	RecentSessions []store.Session `json:"recent_sessions"`
 	ActiveRuns     int             `json:"active_runs"`
 }
@@ -51,7 +53,7 @@ func New(cfg config.Config, database *store.Store, ch channel.Channel) *Hub {
 		cfg:               cfg,
 		store:             database,
 		ch:                ch,
-		pendingAsks:       make(map[string]chan store.Ask),
+		askWaiters:        make(map[string][]chan store.Ask),
 		activeRuns:        make(map[string]*activeRun),
 		pendingReplaces:   make(map[string]pendingReplace),
 		progressInterval:  2500 * time.Millisecond,
@@ -108,7 +110,51 @@ func (h *Hub) Notify(ctx context.Context, input NotifyInput) (store.Notification
 	if err := h.store.UpdateNotificationDelivery(n.ID, n.Status, n.ExternalMsgID, n.Error); err != nil {
 		return n, err
 	}
+	if sendErr == nil && input.ReplyToInbox && input.Source != "" && msgID != "" {
+		_ = h.store.PutMessageLink(store.MessageLink{
+			Channel:       n.Channel,
+			ExternalMsgID: msgID,
+			Kind:          "inbox",
+			TargetID:      input.Source,
+			CreatedAt:     time.Now().Unix(),
+		})
+	}
 	return n, sendErr
+}
+
+func (h *Hub) DefaultInboxAgent() string {
+	if h.cfg.MCP.DefaultAgent != "" {
+		return h.cfg.MCP.DefaultAgent
+	}
+	return "muse"
+}
+
+func (h *Hub) EnqueueInbox(agent, chName, chatID, sender, text, replyToMsgID string) (store.InboxMessage, error) {
+	id, err := newID("m")
+	if err != nil {
+		return store.InboxMessage{}, err
+	}
+	if agent == "" {
+		agent = h.DefaultInboxAgent()
+	}
+	if chName == "" {
+		chName = h.ch.Name()
+	}
+	msg := store.InboxMessage{
+		ID:           id,
+		Agent:        agent,
+		Channel:      chName,
+		ChatID:       chatID,
+		Sender:       sender,
+		Text:         text,
+		ReplyToMsgID: replyToMsgID,
+		Status:       "pending",
+		CreatedAt:    time.Now().Unix(),
+	}
+	if err := h.store.CreateInboxMessage(msg); err != nil {
+		return store.InboxMessage{}, err
+	}
+	return msg, nil
 }
 
 func (h *Hub) Status(context.Context) (StatusSnapshot, error) {
@@ -118,6 +164,10 @@ func (h *Hub) Status(context.Context) (StatusSnapshot, error) {
 	}
 	sort.Strings(projects)
 	tasks, err := h.store.ListPendingAsks()
+	if err != nil {
+		return StatusSnapshot{}, err
+	}
+	pendingInbox, err := h.store.CountPendingInbox("")
 	if err != nil {
 		return StatusSnapshot{}, err
 	}
@@ -133,6 +183,7 @@ func (h *Hub) Status(context.Context) (StatusSnapshot, error) {
 		Projects:       projects,
 		Channel:        h.ch.Name(),
 		PendingAsks:    len(tasks),
+		PendingInbox:   pendingInbox,
 		RecentSessions: sessions,
 		ActiveRuns:     activeRuns,
 	}, nil

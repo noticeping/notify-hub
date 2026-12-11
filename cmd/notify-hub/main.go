@@ -22,6 +22,7 @@ import (
 	"notify-hub/internal/channel/telegram"
 	"notify-hub/internal/config"
 	"notify-hub/internal/hub"
+	"notify-hub/internal/mcp"
 	"notify-hub/internal/runner/codex"
 	"notify-hub/internal/store"
 )
@@ -102,7 +103,7 @@ func serve(args []string) int {
 			go func() { defer inbound.Done(); core.HandleInbound(ctx, ev) }()
 		})
 	}()
-	server := &http.Server{Handler: api.NewServer(core, cfg.APIToken), ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: buildHTTPHandler(core, cfg), ReadHeaderTimeout: 5 * time.Second}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(listener) }()
 	select {
@@ -121,6 +122,17 @@ func serve(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+}
+
+func buildHTTPHandler(core *hub.Hub, cfg config.Config) http.Handler {
+	apiHandler := api.NewServer(core, cfg.APIToken)
+	if !cfg.MCP.Enabled {
+		return apiHandler
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", mcp.NewServer(core, cfg.MCP.Token))
+	mux.Handle("/", apiHandler)
+	return mux
 }
 
 type clientFlags struct {

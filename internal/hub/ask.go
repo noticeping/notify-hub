@@ -35,10 +35,8 @@ func (h *Hub) Ask(ctx context.Context, input AskInput) (store.Ask, error) {
 	}
 	var resCh chan store.Ask
 	if input.Wait {
-		resCh = make(chan store.Ask, 1)
-		h.mu.Lock()
-		h.pendingAsks[a.ID] = resCh
-		h.mu.Unlock()
+		resCh = h.addAskWaiter(a.ID)
+		defer h.removeAskWaiter(a.ID, resCh)
 	}
 	buttons := make([][]channel.Button, 0, len(a.Options))
 	for i, option := range a.Options {
@@ -131,13 +129,65 @@ func (h *Hub) finishAsk(ctx context.Context, askID, status, choice, text, marker
 	return h.ch.Edit(ctx, chatID, a.ExternalMsgID, channel.OutboundMessage{ChatID: chatID, Text: askResultText(a, marker)})
 }
 
+func (h *Hub) WaitAsk(ctx context.Context, askID string, wait time.Duration) (store.Ask, error) {
+	a, err := h.store.GetAsk(askID)
+	if err != nil || a.Status != "pending" || wait <= 0 {
+		return a, err
+	}
+	ch := h.addAskWaiter(askID)
+	defer h.removeAskWaiter(askID, ch)
+	a, err = h.store.GetAsk(askID)
+	if err != nil || a.Status != "pending" {
+		return a, err
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case resolved := <-ch:
+		return resolved, nil
+	case <-timer.C:
+		return h.store.GetAsk(askID)
+	case <-ctx.Done():
+		return store.Ask{}, ctx.Err()
+	}
+}
+
+func (h *Hub) addAskWaiter(askID string) chan store.Ask {
+	ch := make(chan store.Ask, 1)
+	h.mu.Lock()
+	h.askWaiters[askID] = append(h.askWaiters[askID], ch)
+	h.mu.Unlock()
+	return ch
+}
+
+func (h *Hub) removeAskWaiter(askID string, target chan store.Ask) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	waiters := h.askWaiters[askID]
+	for i, ch := range waiters {
+		if ch != target {
+			continue
+		}
+		waiters = append(waiters[:i], waiters[i+1:]...)
+		if len(waiters) == 0 {
+			delete(h.askWaiters, askID)
+			return
+		}
+		h.askWaiters[askID] = waiters
+		return
+	}
+}
+
 func (h *Hub) notifyWaiter(a store.Ask) {
 	h.mu.Lock()
-	ch := h.pendingAsks[a.ID]
-	delete(h.pendingAsks, a.ID)
+	waiters := h.askWaiters[a.ID]
+	delete(h.askWaiters, a.ID)
 	h.mu.Unlock()
-	if ch != nil {
-		ch <- a
+	for _, ch := range waiters {
+		select {
+		case ch <- a:
+		default:
+		}
 	}
 }
 

@@ -88,3 +88,35 @@ func TestAskTimeoutAndStatus(t *testing.T) {
 		t.Fatalf("status %+v err=%v", snapshot, err)
 	}
 }
+
+func TestWaitAskWakesOnResolveAndReturnsPendingOnShortWait(t *testing.T) {
+	h, _ := newTestHub(t)
+	a, err := h.Ask(context.Background(), AskInput{Source: "muse", Prompt: "approve?", Options: []string{"yes", "no"}, Timeout: 5 * time.Second, Wait: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stillPending, err := h.WaitAsk(context.Background(), a.ID, 25*time.Millisecond)
+	if err != nil || stillPending.Status != "pending" {
+		t.Fatalf("short wait got %+v err=%v", stillPending, err)
+	}
+	done := make(chan store.Ask, 1)
+	go func() {
+		got, waitErr := h.WaitAsk(context.Background(), a.ID, 2*time.Second)
+		if waitErr != nil {
+			t.Errorf("WaitAsk error: %v", waitErr)
+		}
+		done <- got
+	}()
+	time.Sleep(20 * time.Millisecond)
+	if _, updated, err := h.ResolveAsk(context.Background(), a.ID, "yes", "", "user"); err != nil || !updated {
+		t.Fatalf("ResolveAsk updated=%v err=%v", updated, err)
+	}
+	select {
+	case got := <-done:
+		if got.Status != "answered" || got.ReplyChoice != "yes" {
+			t.Fatalf("woken ask = %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("WaitAsk did not wake after resolve")
+	}
+}

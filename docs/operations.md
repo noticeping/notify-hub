@@ -22,10 +22,12 @@ go build -o ~/.local/bin/notify-hub ./cmd/notify-hub
 - `telegram`：`channel` 为 `telegram` 时必填 `bot_token` 与 `allowed_chat_ids`，建议同时配置 `allowed_user_ids`。
 - `feishu`：`channel` 为 `feishu` 时必填 `app_id`、`app_secret` 与 `allowed_chat_ids`，建议同时配置 `allowed_open_ids`（用户 `open_id`）；`api_base_url` 默认 `https://open.feishu.cn`。
 - `codex`：`binary`（默认 `codex`）、`default_sandbox`（`workspace-write` 或 `read-only`，默认 `workspace-write`）、可选 `profile` / `model` / `reasoning_effort` / `fast_mode` / `service_tier`、`timeout_sec`（默认 `1800`）。
+- `mcp`：可选远程 MCP（Streamable HTTP）配置，包含 `enabled`（默认 `false`）、`token`（启用时必填，独立于 `api_token`）与 `default_agent`（默认 `"muse"`）。
 
 敏感字段支持环境变量覆盖（优先级高于配置文件，空环境变量不覆盖）：
 
 - `NOTIFY_HUB_API_TOKEN`
+- `NOTIFY_HUB_MCP_TOKEN`
 - `NOTIFY_HUB_CHANNEL`
 - `NOTIFY_HUB_TELEGRAM_BOT_TOKEN`
 - `NOTIFY_HUB_FEISHU_APP_ID`
@@ -110,8 +112,59 @@ notify-hub ask --config config.local.json \
 1. 在飞书开放平台创建免费个人团队及「企业自建应用」，开启「机器人」能力；
 2. 开通权限：`im:message`、`im:message:send_as_bot`、`im:message.p2p_msg:readonly`、`im:resource`；
 3. 「事件与回调」中事件订阅与卡片回调均选择**使用长连接接收**，订阅事件 `im.message.receive_v1`、`application.bot.menu_v6`（可选，用于机器人底部自定义菜单）与回调 `card.action.trigger`（若保存长连接时提示未检测到活跃连接，先发布版本并启动一次 `notify-hub serve` 连上后再点保存）；
-4. （可选）在「应用能力 → 机器人 → 机器人自定义菜单」添加底部快捷菜单项，动作选「推送事件」，`Event Key` 填 `status`、`projects`、`sessions`、`stop`、`help`、`sandbox_ro`、`sandbox_rw`、`effort_low`、`effort_high`、`effort_xhigh`、`profile_none`、`profile_default` 等即可一键触发对应指令；
+4. （可选）在「应用能力 → 机器人 → 机器人自定义菜单」添加底部快捷菜单项，动作选「推送事件」，`Event Key` 填 `status`、`projects`、`sessions`、`inbox`、`stop`、`help`、`sandbox_ro`、`sandbox_rw`、`effort_low`、`effort_high`、`effort_xhigh`、`profile_none`、`profile_default` 等即可一键触发对应指令；
 5. 将 `channel` 设为 `"feishu"`，在本地忽略配置 `config.local.json` 中填入 `app_id`、`app_secret`、`allowed_chat_ids` 与 `allowed_open_ids`。
+
+## 接入云端 Agent（以 Meta Muse `muse.ai` + 飞书为例）
+
+VPS 无蓝牙时，通过「域名 HTTPS 仅反代 `/mcp` + Remote MCP + 收件箱」即可实现与 `muse.ai` 的飞书双向协同：
+
+### 1. 启用配置并配置仅反代 `/mcp` 的 HTTPS 入口
+
+在 `config.local.json` 中启用 `mcp`（生成一个独立的随机强 `token`，不要与 `api_token` 相同），然后仅将域名的 `/mcp` 路径反代到本机 `127.0.0.1:8787`（**禁止反代 `/api/v1/*`**）：
+
+- **Nginx 示例**：
+  ```nginx
+  location = /mcp {
+      proxy_pass http://127.0.0.1:8787/mcp;
+      proxy_http_version 1.1;
+      proxy_set_header Host $host;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_read_timeout 60s;
+  }
+  ```
+- **Caddy 示例**：
+  ```caddy
+  notify.example.com {
+      handle /mcp {
+          reverse_proxy 127.0.0.1:8787
+      }
+      handle {
+          respond 404
+      }
+  }
+  ```
+
+### 2. 在 `muse.ai` 添加 Custom Connector
+
+在 `muse.ai` 对话框中发送如下指令（密钥请在 Muse 弹出的安全凭据输入框中填写，不要明文粘贴到聊天记录）：
+
+```text
+Create a custom connector for my MCP server at https://notify.example.com/mcp.
+Transport: Streamable HTTP
+Authentication: Bearer token in the Authorization header
+Connect to it, guide me through entering the Bearer token, list all available tools, and run hub_status to verify the connection. Save it as a reusable skill called "NotifyHub".
+```
+
+### 3. 飞书 ↔ Muse 双向使用方式
+
+- **Muse → 飞书（实时通知与审批）**：
+  - 通知：让 Muse 调用 `notify_send`（默认 `allow_reply: true`），卡片实时推到飞书。
+  - 审批：让 Muse 调用 `ask_create` 发起带按钮的飞书审批卡片，再用 `ask_get(ask_id, wait_sec=20)` 短等或轮询结果；你在飞书点按钮或引用回复即可即时唤醒。
+- **飞书 → Muse（指令与引用回复）**：
+  - 在飞书**直接引用回复** Muse 发来的通知卡片，或发送 `/muse <指令内容>`（通用写法 `/inbox [@agent] <内容>`），消息自动进入 SQLite 收件箱。
+  - 发 `/inbox` 查看待拉取队列，发 `/inbox clear` 清空未消费积压。
+  - 在 `muse.ai` 中配置一条定时任务（如每 5~15 分钟）：调用 `inbox_pull` 检查待处理消息 → 执行对应任务 → 调用 `inbox_ack` 确认已处理 → 用 `notify_send` 将结果发回飞书。
 
 ## 本地验证命令
 

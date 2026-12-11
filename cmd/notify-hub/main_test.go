@@ -79,3 +79,62 @@ func TestRunStatusSendAndAsk(t *testing.T) {
 		t.Fatalf("piped timeout ask exit code %d", code)
 	}
 }
+
+func TestBuildHTTPHandlerIsolatesMCPAndAPITokens(t *testing.T) {
+	database, err := store.Open(filepath.Join(t.TempDir(), "mcp-route.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
+	cfg := config.Config{
+		APIToken: "local-api-token",
+		MCP:      config.MCPConfig{Enabled: true, Token: "remote-mcp-token", DefaultAgent: "muse"},
+	}
+	core := hub.New(cfg, database, &channel.NoopChannel{})
+	handler := buildHTTPHandler(core, cfg)
+
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("loopback listener unavailable: %v", err)
+	}
+	server := &http.Server{Handler: handler}
+	go server.Serve(listener)
+	t.Cleanup(func() { server.Close() })
+	base := "http://" + listener.Addr().String()
+
+	// Local API token must NOT access /mcp
+	req, _ := http.NewRequest(http.MethodPost, base+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req.Header.Set("Authorization", "Bearer local-api-token")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("api token on /mcp status=%d, want 401", resp.StatusCode)
+	}
+
+	// Remote MCP token must NOT access /api/v1/status
+	req, _ = http.NewRequest(http.MethodGet, base+"/api/v1/status", nil)
+	req.Header.Set("Authorization", "Bearer remote-mcp-token")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("mcp token on /api/v1/status status=%d, want 401", resp.StatusCode)
+	}
+
+	// Remote MCP token works on /mcp
+	req, _ = http.NewRequest(http.MethodPost, base+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req.Header.Set("Authorization", "Bearer remote-mcp-token")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("mcp token on /mcp status=%d, want 200", resp.StatusCode)
+	}
+}

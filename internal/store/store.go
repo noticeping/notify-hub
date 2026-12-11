@@ -89,6 +89,19 @@ type MessageLink struct {
 	CreatedAt     int64  `json:"created_at"`
 }
 
+type InboxMessage struct {
+	ID           string `json:"id"`
+	Agent        string `json:"agent"`
+	Channel      string `json:"channel"`
+	ChatID       string `json:"chat_id"`
+	Sender       string `json:"sender"`
+	Text         string `json:"text"`
+	ReplyToMsgID string `json:"reply_to_msg_id"`
+	Status       string `json:"status"`
+	CreatedAt    int64  `json:"created_at"`
+	AckedAt      int64  `json:"acked_at"`
+}
+
 func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
@@ -134,7 +147,14 @@ CREATE TABLE IF NOT EXISTS message_links (
  channel TEXT NOT NULL, external_msg_id TEXT NOT NULL, kind TEXT NOT NULL,
  target_id TEXT NOT NULL, created_at INTEGER NOT NULL,
  PRIMARY KEY (channel, external_msg_id)
-);`)
+);
+CREATE TABLE IF NOT EXISTS inbox_messages (
+ id TEXT PRIMARY KEY, agent TEXT NOT NULL, channel TEXT NOT NULL,
+ chat_id TEXT NOT NULL, sender TEXT NOT NULL, text TEXT NOT NULL,
+ reply_to_msg_id TEXT NOT NULL, status TEXT NOT NULL,
+ created_at INTEGER NOT NULL, acked_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_inbox_agent_status ON inbox_messages(agent, status, created_at);`)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -385,6 +405,78 @@ func (s *Store) GetMessageLink(channel, externalMsgID string) (MessageLink, erro
 		return MessageLink{}, ErrNotFound
 	}
 	return v, err
+}
+
+func (s *Store) CreateInboxMessage(m InboxMessage) error {
+	_, err := s.db.Exec(`INSERT INTO inbox_messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.Agent, m.Channel, m.ChatID, m.Sender, m.Text, m.ReplyToMsgID, m.Status, m.CreatedAt, m.AckedAt)
+	return err
+}
+
+func (s *Store) ListInboxMessages(agent string, includeAcked bool, limit int) ([]InboxMessage, error) {
+	query := `SELECT id, agent, channel, chat_id, sender, text, reply_to_msg_id, status, created_at, acked_at FROM inbox_messages WHERE agent=? AND status='pending' ORDER BY created_at ASC, rowid ASC LIMIT ?`
+	if includeAcked {
+		query = `SELECT id, agent, channel, chat_id, sender, text, reply_to_msg_id, status, created_at, acked_at FROM inbox_messages WHERE agent=? ORDER BY created_at DESC, rowid DESC LIMIT ?`
+	}
+	rows, err := s.db.Query(query, agent, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]InboxMessage, 0)
+	for rows.Next() {
+		var m InboxMessage
+		if err := rows.Scan(&m.ID, &m.Agent, &m.Channel, &m.ChatID, &m.Sender, &m.Text, &m.ReplyToMsgID, &m.Status, &m.CreatedAt, &m.AckedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, m)
+	}
+	return items, rows.Err()
+}
+
+func (s *Store) AckInboxMessages(agent string, ids []string, ackedAt int64) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var total int64
+	for _, id := range ids {
+		result, err := tx.Exec(`UPDATE inbox_messages SET status='acked', acked_at=? WHERE agent=? AND status='pending' AND id=?`, ackedAt, agent, id)
+		if err != nil {
+			return 0, err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		total += affected
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+func (s *Store) ClearPendingInbox(agent string, ackedAt int64) (int64, error) {
+	result, err := s.db.Exec(`UPDATE inbox_messages SET status='acked', acked_at=? WHERE agent=? AND status='pending'`, ackedAt, agent)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+func (s *Store) CountPendingInbox(agent string) (int, error) {
+	var count int
+	if agent == "" {
+		err := s.db.QueryRow(`SELECT COUNT(*) FROM inbox_messages WHERE status='pending'`).Scan(&count)
+		return count, err
+	}
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM inbox_messages WHERE agent=? AND status='pending'`, agent).Scan(&count)
+	return count, err
 }
 
 func (s *Store) RecoverInterrupted(now int64) error {

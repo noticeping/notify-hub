@@ -162,3 +162,56 @@ func TestCommandsAndPreciseRunReply(t *testing.T) {
 		t.Fatalf("reset state=%+v", state)
 	}
 }
+
+func TestInboxCommandsAndNotificationReplyRouting(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "inbox.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ch := &recordingChannel{}
+	h := New(config.Config{MCP: config.MCPConfig{Enabled: true, DefaultAgent: "muse"}}, db, ch)
+
+	n, err := h.Notify(context.Background(), NotifyInput{
+		Source: "muse", Level: "info", Title: "日报", Body: "已整理好", ReplyToInbox: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{
+		Channel: "telegram", ChatID: "1", UserID: "u1", Username: "alice",
+		ReplyToMsgID: n.ExternalMsgID, Text: "顺便把明天日程也加上",
+	})
+	h.HandleInbound(context.Background(), channel.InboundEvent{
+		Channel: "telegram", ChatID: "1", UserID: "u1", Username: "alice",
+		Text: "/muse 帮我查航班",
+	})
+	h.HandleInbound(context.Background(), channel.InboundEvent{
+		Channel: "telegram", ChatID: "1", UserID: "u1", Username: "alice",
+		Text: "/inbox @planner check calendar",
+	})
+
+	museItems, err := db.ListInboxMessages("muse", false, 10)
+	if err != nil || len(museItems) != 2 || museItems[0].Text != "顺便把明天日程也加上" || museItems[0].ReplyToMsgID != n.ExternalMsgID || museItems[1].Text != "帮我查航班" {
+		t.Fatalf("muse inbox=%+v err=%v", museItems, err)
+	}
+	plannerItems, err := db.ListInboxMessages("planner", false, 10)
+	if err != nil || len(plannerItems) != 1 || plannerItems[0].Text != "check calendar" {
+		t.Fatalf("planner inbox=%+v err=%v", plannerItems, err)
+	}
+
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/inbox"})
+	lastMsg := ch.messages[len(ch.messages)-1].Text
+	if !strings.Contains(lastMsg, "2 条") || !strings.Contains(lastMsg, museItems[0].ID) {
+		t.Fatalf("inbox list reply=%q", lastMsg)
+	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{ChatID: "1", Text: "/inbox clear"})
+	musePending, err := db.CountPendingInbox("muse")
+	if err != nil || musePending != 0 {
+		t.Fatalf("musePending=%d err=%v", musePending, err)
+	}
+	plannerPending, err := db.CountPendingInbox("planner")
+	if err != nil || plannerPending != 1 {
+		t.Fatalf("plannerPending=%d err=%v", plannerPending, err)
+	}
+}

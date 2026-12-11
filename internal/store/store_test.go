@@ -200,3 +200,49 @@ func TestOpenMigratesChatStateColumns(t *testing.T) {
 		t.Fatalf("updated state=%+v err=%v", state, err)
 	}
 }
+
+func TestInboxMessageQueueAckAndClear(t *testing.T) {
+	database := openTestStore(t)
+	msgs := []InboxMessage{
+		{ID: "m_1", Agent: "muse", Channel: "feishu", ChatID: "oc_1", Sender: "ou_1", Text: "first", Status: "pending", CreatedAt: 10},
+		{ID: "m_2", Agent: "muse", Channel: "feishu", ChatID: "oc_1", Sender: "ou_1", Text: "second", ReplyToMsgID: "om_1", Status: "pending", CreatedAt: 20},
+		{ID: "m_3", Agent: "other", Channel: "feishu", ChatID: "oc_1", Sender: "ou_1", Text: "other agent", Status: "pending", CreatedAt: 15},
+	}
+	for _, msg := range msgs {
+		if err := database.CreateInboxMessage(msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending, err := database.ListInboxMessages("muse", false, 10)
+	if err != nil || len(pending) != 2 || pending[0].ID != "m_1" || pending[1].ID != "m_2" {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+	totalPending, err := database.CountPendingInbox("")
+	if err != nil || totalPending != 3 {
+		t.Fatalf("totalPending=%d err=%v", totalPending, err)
+	}
+	acked, err := database.AckInboxMessages("muse", []string{"m_1", "m_3"}, 30)
+	if err != nil || acked != 1 {
+		t.Fatalf("acked=%d err=%v", acked, err)
+	}
+	ackedAgain, err := database.AckInboxMessages("muse", []string{"m_1"}, 40)
+	if err != nil || ackedAgain != 0 {
+		t.Fatalf("ackedAgain=%d err=%v", ackedAgain, err)
+	}
+	allMuse, err := database.ListInboxMessages("muse", true, 10)
+	if err != nil || len(allMuse) != 2 || allMuse[0].ID != "m_2" || allMuse[1].Status != "acked" {
+		t.Fatalf("allMuse=%+v err=%v", allMuse, err)
+	}
+	cleared, err := database.ClearPendingInbox("muse", 50)
+	if err != nil || cleared != 1 {
+		t.Fatalf("cleared=%d err=%v", cleared, err)
+	}
+	musePending, err := database.CountPendingInbox("muse")
+	if err != nil || musePending != 0 {
+		t.Fatalf("musePending=%d err=%v", musePending, err)
+	}
+	otherPending, err := database.CountPendingInbox("other")
+	if err != nil || otherPending != 1 {
+		t.Fatalf("otherPending=%d err=%v", otherPending, err)
+	}
+}

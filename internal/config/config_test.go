@@ -113,3 +113,24 @@ func TestChannelSelectionAndFeishuConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPConfigDefaultsEnvAndValidation(t *testing.T) {
+	disabledCfg, err := Load(writeConfig(t, `{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disabledCfg.MCP.Enabled || disabledCfg.MCP.DefaultAgent != "muse" {
+		t.Fatalf("unexpected mcp defaults: %+v", disabledCfg.MCP)
+	}
+	if _, err := Load(writeConfig(t, `{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"enabled":true}}`)); err == nil {
+		t.Fatal("expected error when mcp enabled without token")
+	}
+	t.Setenv("NOTIFY_HUB_MCP_TOKEN", "env-mcp-secret")
+	enabledCfg, err := Load(writeConfig(t, `{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"enabled":true,"default_agent":"custom"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !enabledCfg.MCP.Enabled || enabledCfg.MCP.Token != "env-mcp-secret" || enabledCfg.MCP.DefaultAgent != "custom" {
+		t.Fatalf("unexpected enabled mcp config: %+v", enabledCfg.MCP)
+	}
+}

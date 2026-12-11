@@ -28,5 +28,10 @@
     "fast_mode": false,
     "service_tier": "",
     "timeout_sec": 1800
+  },
+  "mcp": {
+    "enabled": false,
+    "token": "REPLACE_WITH_MCP_BEARER_TOKEN",
+    "default_agent": "muse"
   }
 }

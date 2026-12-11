@@ -156,6 +156,15 @@ func (h *Hub) HandleInbound(ctx context.Context, ev channel.InboundEvent) {
 				return
 			}
 		}
+		if err == nil && link.Kind == "inbox" {
+			msg, enqueueErr := h.EnqueueInbox(link.TargetID, ev.Channel, ev.ChatID, actorName(ev), text, ev.ReplyToMsgID)
+			if enqueueErr != nil {
+				h.reply(ctx, ev.ChatID, "投递收件箱失败")
+				return
+			}
+			h.reply(ctx, ev.ChatID, fmt.Sprintf("📥 已投入 %s 收件箱（%s），待其拉取处理", msg.Agent, msg.ID))
+			return
+		}
 	}
 	if state.ActiveSessionID != "" {
 		session, err := h.store.GetSession(state.ActiveSessionID)
@@ -227,7 +236,7 @@ func (h *Hub) handleCommand(ctx context.Context, ev channel.InboundEvent, text s
 	state := h.chatState(ev.ChatID)
 	switch cmd {
 	case "help":
-		h.reply(ctx, ev.ChatID, h.parameterStatus(state)+"\n\n可用命令：\n/projects - 切换项目\n/sandbox [workspace-write|read-only] - 查看或设置默认沙箱\n/sessions - 查看最近会话\n/use <id> - 切换活跃会话\n/bind <session_id> [project] - 绑定桌面会话\n/new [project] <prompt> - 新开任务\n/ro <prompt> - 单次只读执行\n/resume_last <prompt> - 续接最近会话（兼容 /resume-last）\n/profile [name|none|default] - 查看或设置 Codex -p 配置\n/model [name|default] - 查看或设置模型\n/effort [low|medium|high|xhigh|default] - 查看或设置思考等级\n/fast [on|off|default] - 查看或设置 Fast mode\n/status - 查看状态\n/stop - 中止运行中任务")
+		h.reply(ctx, ev.ChatID, h.parameterStatus(state)+"\n\n可用命令：\n/projects - 切换项目\n/sandbox [workspace-write|read-only] - 查看或设置默认沙箱\n/sessions - 查看最近会话\n/use <id> - 切换活跃会话\n/bind <session_id> [project] - 绑定桌面会话\n/new [project] <prompt> - 新开任务\n/ro <prompt> - 单次只读执行\n/resume_last <prompt> - 续接最近会话（兼容 /resume-last）\n/profile [name|none|default] - 查看或设置 Codex -p 配置\n/model [name|default] - 查看或设置模型\n/effort [low|medium|high|xhigh|default] - 查看或设置思考等级\n/fast [on|off|default] - 查看或设置 Fast mode\n/muse <内容> - 投递指令到 Muse 收件箱\n/inbox [clear|@agent <内容>|<内容>] - 查看、清空或投递外部 Agent 收件箱\n/status - 查看状态\n/stop - 中止运行中任务")
 	case "projects":
 		names := make([]string, 0, len(h.cfg.Projects))
 		for name := range h.cfg.Projects {
@@ -344,7 +353,11 @@ func (h *Hub) handleCommand(ctx context.Context, ev channel.InboundEvent, text s
 	case "status":
 		asks, _ := h.store.ListPendingAsks()
 		snapshot, _ := h.Status(ctx)
-		h.reply(ctx, ev.ChatID, fmt.Sprintf("项目：%s\n会话：%s\n沙箱：%s\n待决 Ask：%d\n运行中任务：%d\n%s\n参数命令：/profile /model /effort /fast", state.ActiveProject, state.ActiveSessionID, state.DefaultSandbox, len(asks), snapshot.ActiveRuns, h.parameterStatus(state)))
+		inboxLine := ""
+		if h.cfg.MCP.Enabled || snapshot.PendingInbox > 0 {
+			inboxLine = fmt.Sprintf("\n收件箱待拉取：%d", snapshot.PendingInbox)
+		}
+		h.reply(ctx, ev.ChatID, fmt.Sprintf("项目：%s\n会话：%s\n沙箱：%s\n待决 Ask：%d\n运行中任务：%d%s\n%s\n参数命令：/profile /model /effort /fast", state.ActiveProject, state.ActiveSessionID, state.DefaultSandbox, len(asks), snapshot.ActiveRuns, inboxLine, h.parameterStatus(state)))
 	case "stop":
 		if h.stopHandler == nil {
 			h.reply(ctx, ev.ChatID, "没有可中止的任务")
@@ -466,9 +479,75 @@ func (h *Hub) handleCommand(ctx context.Context, ev channel.InboundEvent, text s
 		default:
 			h.reply(ctx, ev.ChatID, "用法：/fast [on|off|default]")
 		}
+	case "muse":
+		if arg == "" {
+			h.reply(ctx, ev.ChatID, "用法：/muse <给 Muse 的指令内容>（发 /inbox 可查看待拉取队列）")
+			return
+		}
+		msg, err := h.EnqueueInbox("muse", ev.Channel, ev.ChatID, actorName(ev), arg, ev.ReplyToMsgID)
+		if err != nil {
+			h.reply(ctx, ev.ChatID, "投递收件箱失败")
+			return
+		}
+		h.reply(ctx, ev.ChatID, fmt.Sprintf("📥 已投入 %s 收件箱（%s），待其拉取处理", msg.Agent, msg.ID))
+	case "inbox":
+		h.handleInboxCommand(ctx, ev, arg)
 	default:
 		h.reply(ctx, ev.ChatID, "未知命令，发送 /help 查看可用命令")
 	}
+}
+
+func (h *Hub) handleInboxCommand(ctx context.Context, ev channel.InboundEvent, arg string) {
+	defaultAgent := h.DefaultInboxAgent()
+	if arg == "" {
+		items, err := h.store.ListInboxMessages(defaultAgent, false, 10)
+		if err != nil {
+			h.reply(ctx, ev.ChatID, "无法读取收件箱")
+			return
+		}
+		if len(items) == 0 {
+			h.reply(ctx, ev.ChatID, fmt.Sprintf("收件箱为空（目标：%s）", defaultAgent))
+			return
+		}
+		lines := make([]string, 0, len(items)+2)
+		lines = append(lines, fmt.Sprintf("📥 %s 待拉取收件箱（%d 条）：", defaultAgent, len(items)))
+		for _, item := range items {
+			lines = append(lines, fmt.Sprintf("- %s: %s", item.ID, shortenTitle(item.Text, 60)))
+		}
+		lines = append(lines, "发送 /inbox clear 可清空待拉取消息")
+		h.reply(ctx, ev.ChatID, strings.Join(lines, "\n"))
+		return
+	}
+	if arg == "clear" || strings.HasPrefix(arg, "clear ") {
+		agent := strings.TrimSpace(strings.TrimPrefix(arg, "clear"))
+		agent = strings.TrimPrefix(agent, "@")
+		if agent == "" {
+			agent = defaultAgent
+		}
+		count, err := h.store.ClearPendingInbox(agent, time.Now().Unix())
+		if err != nil {
+			h.reply(ctx, ev.ChatID, "清空收件箱失败")
+			return
+		}
+		h.reply(ctx, ev.ChatID, fmt.Sprintf("已清空 %s 收件箱（%d 条）", agent, count))
+		return
+	}
+	agent, body := defaultAgent, arg
+	if strings.HasPrefix(arg, "@") {
+		head, rest, found := strings.Cut(arg, " ")
+		target := strings.TrimPrefix(head, "@")
+		if !found || target == "" || strings.TrimSpace(rest) == "" {
+			h.reply(ctx, ev.ChatID, "用法：/inbox [@agent] <内容> 或 /inbox [clear]")
+			return
+		}
+		agent, body = target, strings.TrimSpace(rest)
+	}
+	msg, err := h.EnqueueInbox(agent, ev.Channel, ev.ChatID, actorName(ev), body, ev.ReplyToMsgID)
+	if err != nil {
+		h.reply(ctx, ev.ChatID, "投递收件箱失败")
+		return
+	}
+	h.reply(ctx, ev.ChatID, fmt.Sprintf("📥 已投入 %s 收件箱（%s），待其拉取处理", msg.Agent, msg.ID))
 }
 
 func (h *Hub) dispatchProject(ctx context.Context, chatID, project, prompt, mode, sandbox string) {

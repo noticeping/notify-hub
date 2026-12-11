@@ -301,6 +301,8 @@ func (c *Client) RegisterCommands(ctx context.Context) error {
 			{Command: "model", Description: "查看或设置模型"},
 			{Command: "effort", Description: "查看或设置思考等级"},
 			{Command: "fast", Description: "查看或开关 Fast 模式"},
+			{Command: "muse", Description: "投递指令到 Muse 收件箱"},
+			{Command: "inbox", Description: "查看、清空或投递外部 Agent 收件箱"},
 			{Command: "status", Description: "查看当前运行状态"},
 			{Command: "stop", Description: "中止当前运行中的任务"},
 		},

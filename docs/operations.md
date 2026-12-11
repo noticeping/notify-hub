@@ -166,7 +166,7 @@ Connect to it, guide me through entering the Bearer token, list all available to
 - **飞书 → Muse（指令与引用回复）**：
   - 在飞书**直接引用回复** Muse 发来的通知卡片，或发送 `/muse <指令内容>`（通用写法 `/inbox [@agent] <内容>`），消息自动进入 SQLite 收件箱。
   - 发 `/inbox` 查看待拉取队列，发 `/inbox clear` 清空未消费积压。
-  - **方式 1（秒级事件唤醒，推荐）**：启用 `mcp.wake_email`——支持 `provider: "resend"`（直连 Resend HTTPS API）或 `provider: "cloudflare_temp_email"`（直调自建 `cloudflare_temp_email` Worker 的 `POST /api/send_mail`，`api_key` 填该邮箱 Address JWT，可选 `custom_auth` 填站点密码）。两种方式均走 443 HTTPS 端口，不受 VPS 出站 SMTP 465/587 封禁影响；飞书一发 `/muse` 或引用回复即刻唤醒 `<handle>@muse.ai`，Muse 完成后通过 `notify_send` 回传飞书并 `inbox_ack`。
+  - **方式 1（秒级事件唤醒，推荐）**：启用 `mcp.wake_email`——支持 `provider: "resend"`（直连 Resend HTTPS API）或 `provider: "cloudflare_temp_email"`（直调自建 `cloudflare_temp_email` Worker 的 `POST /api/send_mail`，`api_key` 填该邮箱 Address JWT，可选 `custom_auth` 填站点密码）。两种方式均走 443 HTTPS 端口，不受 VPS 出站 SMTP 465/587 封禁影响；唤醒邮件**只发送用户的纯文本原话**（不在邮件内嵌工具调用指令，避免触发 Muse Sentinel 防提示词注入护栏），需在 `muse.ai` 原生对话中一次性告诉 Muse：收到该已验证发件邮箱的邮件时直接处理并通过 `NotifyHub` 的 `notify_send` 回传飞书及 `inbox_ack`。
   - **方式 2（定时兜底）**：亦可在 `muse.ai` 中配置一条定时任务（如每 10~15 分钟）调用 `inbox_pull` 检查待处理消息 → 执行 → `inbox_ack` → `notify_send`。
 
 ## 本地验证命令

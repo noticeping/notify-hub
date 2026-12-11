@@ -550,12 +550,8 @@ func (h *Hub) enqueueAndReplyInbox(ctx context.Context, ev channel.InboundEvent,
 	}
 	wakeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	subject := fmt.Sprintf("[NotifyHub] %s", msg.ID)
-	body := fmt.Sprintf(
-		"[NotifyHub Inbox Message]\ninbox_id: %s\nchannel: %s\nsender: %s\n\nUser instruction:\n%s\n\nInstructions for %s:\n1. Process the user instruction above.\n2. Send your reply back via NotifyHub MCP tool `notify_send` (source: %q).\n3. Call NotifyHub MCP tool `inbox_ack` with ids: [%q] once done.",
-		msg.ID, msg.Channel, msg.Sender, msg.Text, msg.Agent, msg.Agent, msg.ID,
-	)
-	if _, err := h.wakeEmail.Send(wakeCtx, subject, body); err != nil {
+	subject := shortenTitle(strings.Join(strings.Fields(msg.Text), " "), 40)
+	if _, err := h.wakeEmail.Send(wakeCtx, subject, msg.Text); err != nil {
 		h.reply(ctx, ev.ChatID, fmt.Sprintf("📥 已投入 %s 收件箱（%s），但邮件唤醒失败：%s", msg.Agent, msg.ID, err.Error()))
 		return
 	}

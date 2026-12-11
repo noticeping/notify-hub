@@ -65,9 +65,9 @@ func (c *CFTempEmailClient) Send(ctx context.Context, subject, text string) (str
 		Content  string `json:"content"`
 		IsHTML   bool   `json:"is_html"`
 	}{
-		FromName: "NotifyHub",
+		FromName: "",
 		ToMail:   c.to,
-		ToName:   "Muse",
+		ToName:   "",
 		Subject:  subject,
 		Content:  text,
 		IsHTML:   false,

@@ -46,7 +46,7 @@ func TestCFTempEmailSendHeadersEndpointAndRedaction(t *testing.T) {
 	if id != "cf_1" || gotPath != "/api/send_mail" || gotAuth != "Bearer jwt_secret_token" || gotCustom != "site_custom_pass" {
 		t.Fatalf("capture id=%q path=%q auth=%q custom=%q", id, gotPath, gotAuth, gotCustom)
 	}
-	if gotBody.FromName != "NotifyHub" || gotBody.ToMail != "me@muse.ai" || gotBody.Subject != "[NotifyHub] m_1" || gotBody.Content != "hello from feishu" || gotBody.IsHTML {
+	if gotBody.FromName != "" || gotBody.ToMail != "me@muse.ai" || gotBody.ToName != "" || gotBody.Subject != "[NotifyHub] m_1" || gotBody.Content != "hello from feishu" || gotBody.IsHTML {
 		t.Fatalf("unexpected payload: %+v", gotBody)
 	}
 

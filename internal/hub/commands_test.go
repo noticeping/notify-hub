@@ -264,8 +264,8 @@ func TestWakeEmailTriggeredForDefaultAgentInboxOnly(t *testing.T) {
 	h := New(cfg, db, ch)
 	h.AttachWakeEmail(mailer.NewResend(cfg.MCP.WakeEmail))
 
-	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "feishu", ChatID: "1", UserID: "ou_1", Text: "/muse 检查今日邮件"})
-	if len(sent) != 1 || !strings.Contains(sent[0].Text, "检查今日邮件") || !strings.Contains(ch.messages[len(ch.messages)-1].Text, "发送唤醒邮件") {
+	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "feishu", ChatID: "1", UserID: "ou_1", Text: "/muse 检查今日邮件\n并整理摘要"})
+	if len(sent) != 1 || sent[0].Subject != "检查今日邮件 并整理摘要" || sent[0].Text != "检查今日邮件\n并整理摘要" || !strings.Contains(ch.messages[len(ch.messages)-1].Text, "发送唤醒邮件") {
 		t.Fatalf("sent=%+v msgs=%+v", sent, ch.messages)
 	}
 

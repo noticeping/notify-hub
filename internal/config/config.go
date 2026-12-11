@@ -52,8 +52,10 @@ type CodexConfig struct {
 
 type WakeEmailConfig struct {
 	Enabled    bool   `json:"enabled"`
+	Provider   string `json:"provider"`
 	APIBaseURL string `json:"api_base_url"`
 	APIKey     string `json:"api_key"`
+	CustomAuth string `json:"custom_auth"`
 	From       string `json:"from"`
 	To         string `json:"to"`
 }
@@ -74,19 +76,24 @@ func read(path string) (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("decode config: %w", err)
 	}
-	for name, target := range map[string]*string{
-		"NOTIFY_HUB_API_TOKEN":          &cfg.APIToken,
-		"NOTIFY_HUB_CHANNEL":            &cfg.Channel,
-		"NOTIFY_HUB_TELEGRAM_BOT_TOKEN": &cfg.Telegram.BotToken,
-		"NOTIFY_HUB_FEISHU_APP_ID":      &cfg.Feishu.AppID,
-		"NOTIFY_HUB_FEISHU_APP_SECRET":  &cfg.Feishu.AppSecret,
-		"NOTIFY_HUB_MCP_TOKEN":          &cfg.MCP.Token,
-		"NOTIFY_HUB_RESEND_API_KEY":     &cfg.MCP.WakeEmail.APIKey,
-		"NOTIFY_HUB_LISTEN":             &cfg.Listen,
-		"NOTIFY_HUB_DB_PATH":            &cfg.DBPath,
+	for _, entry := range []struct {
+		name   string
+		target *string
+	}{
+		{"NOTIFY_HUB_API_TOKEN", &cfg.APIToken},
+		{"NOTIFY_HUB_CHANNEL", &cfg.Channel},
+		{"NOTIFY_HUB_TELEGRAM_BOT_TOKEN", &cfg.Telegram.BotToken},
+		{"NOTIFY_HUB_FEISHU_APP_ID", &cfg.Feishu.AppID},
+		{"NOTIFY_HUB_FEISHU_APP_SECRET", &cfg.Feishu.AppSecret},
+		{"NOTIFY_HUB_MCP_TOKEN", &cfg.MCP.Token},
+		{"NOTIFY_HUB_RESEND_API_KEY", &cfg.MCP.WakeEmail.APIKey},
+		{"NOTIFY_HUB_WAKE_EMAIL_API_KEY", &cfg.MCP.WakeEmail.APIKey},
+		{"NOTIFY_HUB_WAKE_EMAIL_CUSTOM_AUTH", &cfg.MCP.WakeEmail.CustomAuth},
+		{"NOTIFY_HUB_LISTEN", &cfg.Listen},
+		{"NOTIFY_HUB_DB_PATH", &cfg.DBPath},
 	} {
-		if value := os.Getenv(name); value != "" {
-			*target = value
+		if value := os.Getenv(entry.name); value != "" {
+			*entry.target = value
 		}
 	}
 	return cfg, nil
@@ -219,8 +226,17 @@ func Load(path string) (Config, error) {
 	if cfg.MCP.Enabled && cfg.MCP.Token == "" {
 		return Config{}, fmt.Errorf("mcp.token is required when mcp is enabled")
 	}
+	cfg.MCP.WakeEmail.Provider = strings.TrimSpace(cfg.MCP.WakeEmail.Provider)
+	if cfg.MCP.WakeEmail.Provider == "" {
+		cfg.MCP.WakeEmail.Provider = "resend"
+	}
+	switch cfg.MCP.WakeEmail.Provider {
+	case "resend", "cloudflare_temp_email":
+	default:
+		return Config{}, fmt.Errorf("mcp.wake_email.provider must be resend or cloudflare_temp_email")
+	}
 	cfg.MCP.WakeEmail.APIBaseURL = strings.TrimRight(strings.TrimSpace(cfg.MCP.WakeEmail.APIBaseURL), "/")
-	if cfg.MCP.WakeEmail.APIBaseURL == "" {
+	if cfg.MCP.WakeEmail.APIBaseURL == "" && cfg.MCP.WakeEmail.Provider == "resend" {
 		cfg.MCP.WakeEmail.APIBaseURL = "https://api.resend.com"
 	}
 	cfg.MCP.WakeEmail.From = strings.TrimSpace(cfg.MCP.WakeEmail.From)
@@ -229,8 +245,14 @@ func Load(path string) (Config, error) {
 		if cfg.MCP.WakeEmail.APIKey == "" {
 			return Config{}, fmt.Errorf("mcp.wake_email.api_key is required when wake_email is enabled")
 		}
-		if !strings.Contains(cfg.MCP.WakeEmail.From, "@") || !strings.Contains(cfg.MCP.WakeEmail.To, "@") {
-			return Config{}, fmt.Errorf("mcp.wake_email.from and mcp.wake_email.to must be valid email addresses")
+		if !strings.Contains(cfg.MCP.WakeEmail.To, "@") {
+			return Config{}, fmt.Errorf("mcp.wake_email.to must be a valid email address")
+		}
+		if cfg.MCP.WakeEmail.Provider == "resend" && !strings.Contains(cfg.MCP.WakeEmail.From, "@") {
+			return Config{}, fmt.Errorf("mcp.wake_email.from must be a valid email address for resend")
+		}
+		if cfg.MCP.WakeEmail.Provider == "cloudflare_temp_email" && cfg.MCP.WakeEmail.APIBaseURL == "" {
+			return Config{}, fmt.Errorf("mcp.wake_email.api_base_url is required for cloudflare_temp_email")
 		}
 	}
 	return cfg, nil

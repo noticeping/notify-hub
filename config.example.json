@@ -35,8 +35,10 @@
     "default_agent": "muse",
     "wake_email": {
       "enabled": false,
+      "provider": "resend",
       "api_base_url": "https://api.resend.com",
-      "api_key": "REPLACE_WITH_RESEND_API_KEY",
+      "api_key": "REPLACE_WITH_RESEND_API_KEY_OR_ADDRESS_JWT",
+      "custom_auth": "",
       "from": "bot@example.com",
       "to": "your-handle@muse.ai"
     }

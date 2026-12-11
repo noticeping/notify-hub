@@ -139,6 +139,8 @@ func TestMCPConfigDefaultsEnvAndValidation(t *testing.T) {
 	for _, invalid := range []string{
 		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"wake_email":{"enabled":true,"from":"a@b.de","to":"c@muse.ai"}}}`,
 		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"wake_email":{"enabled":true,"api_key":"re_1","from":"bad","to":"c@muse.ai"}}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"wake_email":{"provider":"invalid"}}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"wake_email":{"enabled":true,"provider":"cloudflare_temp_email","api_key":"jwt_1","to":"c@muse.ai"}}}`,
 	} {
 		if _, err := Load(writeConfig(t, invalid)); err == nil {
 			t.Fatalf("Load(%s) unexpectedly succeeded", invalid)
@@ -149,7 +151,16 @@ func TestMCPConfigDefaultsEnvAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !wakeCfg.MCP.WakeEmail.Enabled || wakeCfg.MCP.WakeEmail.APIKey != "re_env_key" || wakeCfg.MCP.WakeEmail.From != "bot@azhen.de" || wakeCfg.MCP.WakeEmail.To != "me@muse.ai" {
+	if !wakeCfg.MCP.WakeEmail.Enabled || wakeCfg.MCP.WakeEmail.Provider != "resend" || wakeCfg.MCP.WakeEmail.APIKey != "re_env_key" || wakeCfg.MCP.WakeEmail.From != "bot@azhen.de" || wakeCfg.MCP.WakeEmail.To != "me@muse.ai" {
 		t.Fatalf("unexpected wake_email config: %+v", wakeCfg.MCP.WakeEmail)
+	}
+	t.Setenv("NOTIFY_HUB_WAKE_EMAIL_API_KEY", "cf_jwt_env")
+	t.Setenv("NOTIFY_HUB_WAKE_EMAIL_CUSTOM_AUTH", "site_pw")
+	cfCfg, err := Load(writeConfig(t, `{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"wake_email":{"enabled":true,"provider":"cloudflare_temp_email","api_base_url":"https://mail-api.example.com/","to":"me@muse.ai"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfCfg.MCP.WakeEmail.Provider != "cloudflare_temp_email" || cfCfg.MCP.WakeEmail.APIBaseURL != "https://mail-api.example.com" || cfCfg.MCP.WakeEmail.APIKey != "cf_jwt_env" || cfCfg.MCP.WakeEmail.CustomAuth != "site_pw" {
+		t.Fatalf("unexpected cf wake_email config: %+v", cfCfg.MCP.WakeEmail)
 	}
 }

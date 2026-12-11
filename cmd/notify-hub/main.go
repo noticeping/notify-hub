@@ -84,7 +84,7 @@ func serve(args []string) int {
 	core := hub.New(cfg, database, ch)
 	core.AttachRunner(codex.New(cfg.Codex))
 	if cfg.MCP.WakeEmail.Enabled {
-		core.AttachWakeEmail(mailer.NewResend(cfg.MCP.WakeEmail))
+		core.AttachWakeEmail(mailer.New(cfg.MCP.WakeEmail))
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	listener, err := net.Listen("tcp", cfg.Listen)

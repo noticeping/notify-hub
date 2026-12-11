@@ -19,9 +19,10 @@ Status: implemented
 3. **防云端工具超时的异步 Ask + 短等唤醒**：
    - `ask_create` 固定以 `Wait: false` 异步创建飞书/Telegram 决策卡片并立即返回 `ask_id`。
    - `Hub.WaitAsk(ctx, askID, wait)` 通过多等待者列表 `askWaiters` 配合注册后二次查库消除丢唤醒竞态；`ask_get` 将 `wait_sec` 上限裁剪为 25 秒，兼顾快速交互唤醒与代理超时安全。
-4. **飞书/Telegram → 外部 Agent 的收件箱队列**：
-   - `internal/store` 新增第 7 张表 `inbox_messages`（短 ID `m_<10hex>`，按 `agent` 隔离，`pending` 队列 FIFO 排序），并通过 `inbox_pull` / `inbox_ack` 提供给云端 Agent 定时拉取与幂等确认。
+4. **飞书/Telegram → 外部 Agent 的收件箱队列与可选 Resend HTTPS 实时邮件唤醒**：
+   - `internal/store` 新增第 7 张表 `inbox_messages`（短 ID `m_<10hex>`，按 `agent` 隔离，`pending` 队列 FIFO 排序），并通过 `inbox_pull` / `inbox_ack` 提供给云端 Agent 拉取与幂等确认。
    - `notify_send` 默认启用 `allow_reply: true`，通过 `message_links`（`kind="inbox"`, `target_id=source`）让用户在飞书/Telegram 直接引用回复通知卡片即自动入箱；同时提供 `/muse <内容>`、`/inbox [clear|@agent <内容>|<内容>]` 显式指令，不影响既有普通文本路由到 Codex 的规则。
+   - `config.WakeEmailConfig` + `internal/mailer` 提供可选的 Resend HTTPS API（`POST /emails`，443 端口，支持 `NOTIFY_HUB_RESEND_API_KEY` 覆盖与错误脱敏）实时唤醒：当默认 Agent 收到 `/muse` 或引用回复入箱时，同步发送唤醒邮件到其已验证收件箱（如 `<handle>@muse.ai`），实现事件驱动秒级响应；若发信失败则保留 SQLite 收件箱记录作为兜底。
 
 ## Alternatives considered
 
@@ -37,11 +38,15 @@ Status: implemented
 - **最强理由**：支持部分仅接受 OAuth 授权码流程的第三方 MCP 客户端开箱直连。
 - **弃用原因**：`muse.ai` Custom Connector 原生支持通过安全凭据框输入静态 `Bearer Token`；个人自托管场景内置 OAuth 授权页、令牌签发与刷新状态机复杂度过高且引入额外持久化面，违背本仓反过度设计原则。若后续遇到强制 OAuth 的客户端，可在反代或独立鉴权前置层扩展。
 
+### 4. 使用标准库 `net/smtp`（465/587）或 Outlook Basic Auth 发送唤醒邮件
+- **最强理由**：标准 SMTP 协议不绑定单一邮件服务商。
+- **弃用原因**：实测目标 VPS 屏蔽了出站 SMTP 465 与 587 端口（连接超时），且微软已全面停用个人 Outlook 的 SMTP Basic Auth（含应用密码）。改走 Resend 官方 HTTPS API（443 端口，纯标准库 `net/http`）完全绕开出站端口封禁与 OAuth 刷新复杂度，配合自有域名 SPF/DKIM 与收信路由实现零冲突高送达。
+
 ## Consequences
 
 - **收益**：
   - 无蓝牙 VPS 仅靠域名 HTTPS 反代 `/mcp` 即可打通 `muse.ai`（及任意 Remote MCP Agent）与飞书/Telegram 的通知、交互审批与指令收件箱闭环。
   - 全链路零新增 Go 第三方依赖、零改动本机 loopback 安全校验、`api_token` 与 `mcp.token` 严格隔离，已通过全仓 `go test -race ./...`、`go vet ./...` 与独立临时环境真实二进制 `curl` 端到端实测。
 - **代价与后续注意**：
-  - 受限于 `muse.ai` 当前无原生公网入站 Webhook，空闲状态下从飞书发送 `/muse` 或引用回复后依赖 Muse 侧定时任务调用 `inbox_pull` 拉取（分钟级延迟）；仅在 Muse 主动调用 `ask_create` + `ask_get(wait_sec)` 等待审批期间为即时唤醒。
+  - 未启用 `mcp.wake_email` 时，受限于 `muse.ai` 无原生公网入站 Webhook，空闲状态下从飞书发送 `/muse` 或引用回复依赖 Muse 侧定时任务轮询 `inbox_pull`；启用 `mcp.wake_email` 后可由已验证发件邮箱经 Resend HTTPS API 实时唤醒 `<handle>@muse.ai`。
   - `/mcp` 依赖前置反代负责 TLS 终结与路径白名单（仅转发 `/mcp`），部署时需确保不将 `/` 或 `/api/v1/*` 暴露至公网。

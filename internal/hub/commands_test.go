@@ -2,8 +2,12 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"notify-hub/internal/channel"
 	"notify-hub/internal/config"
+	"notify-hub/internal/mailer"
 	"notify-hub/internal/store"
 	"path/filepath"
 	"strings"
@@ -213,5 +217,70 @@ func TestInboxCommandsAndNotificationReplyRouting(t *testing.T) {
 	plannerPending, err := db.CountPendingInbox("planner")
 	if err != nil || plannerPending != 1 {
 		t.Fatalf("plannerPending=%d err=%v", plannerPending, err)
+	}
+}
+
+func TestWakeEmailTriggeredForDefaultAgentInboxOnly(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "wake.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var sent []struct {
+		Subject string `json:"subject"`
+		Text    string `json:"text"`
+	}
+	failNext := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failNext {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("upstream down"))
+			return
+		}
+		var body struct {
+			Subject string `json:"subject"`
+			Text    string `json:"text"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sent = append(sent, body)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"em_wake"}`))
+	}))
+	defer server.Close()
+
+	ch := &recordingChannel{}
+	cfg := config.Config{MCP: config.MCPConfig{
+		Enabled:      true,
+		DefaultAgent: "muse",
+		WakeEmail: config.WakeEmailConfig{
+			Enabled:    true,
+			APIBaseURL: server.URL,
+			APIKey:     "re_test",
+			From:       "botsubscr@azhen.de",
+			To:         "me@muse.ai",
+		},
+	}}
+	h := New(cfg, db, ch)
+	h.AttachWakeEmail(mailer.NewResend(cfg.MCP.WakeEmail))
+
+	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "feishu", ChatID: "1", UserID: "ou_1", Text: "/muse 检查今日邮件"})
+	if len(sent) != 1 || !strings.Contains(sent[0].Text, "检查今日邮件") || !strings.Contains(ch.messages[len(ch.messages)-1].Text, "发送唤醒邮件") {
+		t.Fatalf("sent=%+v msgs=%+v", sent, ch.messages)
+	}
+
+	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "feishu", ChatID: "1", UserID: "ou_1", Text: "/inbox @other 不发唤醒邮件"})
+	if len(sent) != 1 {
+		t.Fatalf("expected non-default agent not to trigger wake email, sent=%+v", sent)
+	}
+
+	failNext = true
+	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "feishu", ChatID: "1", UserID: "ou_1", Text: "/muse 失败回退入箱"})
+	if !strings.Contains(ch.messages[len(ch.messages)-1].Text, "邮件唤醒失败") {
+		t.Fatalf("expected failure receipt, got %+v", ch.messages[len(ch.messages)-1])
+	}
+	pending, err := db.CountPendingInbox("muse")
+	if err != nil || pending != 2 {
+		t.Fatalf("expected both muse messages persisted in inbox, pending=%d err=%v", pending, err)
 	}
 }

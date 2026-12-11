@@ -50,10 +50,19 @@ type CodexConfig struct {
 	TimeoutSec      int    `json:"timeout_sec"`
 }
 
+type WakeEmailConfig struct {
+	Enabled    bool   `json:"enabled"`
+	APIBaseURL string `json:"api_base_url"`
+	APIKey     string `json:"api_key"`
+	From       string `json:"from"`
+	To         string `json:"to"`
+}
+
 type MCPConfig struct {
-	Enabled      bool   `json:"enabled"`
-	Token        string `json:"token"`
-	DefaultAgent string `json:"default_agent"`
+	Enabled      bool            `json:"enabled"`
+	Token        string          `json:"token"`
+	DefaultAgent string          `json:"default_agent"`
+	WakeEmail    WakeEmailConfig `json:"wake_email"`
 }
 
 func read(path string) (Config, error) {
@@ -72,6 +81,7 @@ func read(path string) (Config, error) {
 		"NOTIFY_HUB_FEISHU_APP_ID":      &cfg.Feishu.AppID,
 		"NOTIFY_HUB_FEISHU_APP_SECRET":  &cfg.Feishu.AppSecret,
 		"NOTIFY_HUB_MCP_TOKEN":          &cfg.MCP.Token,
+		"NOTIFY_HUB_RESEND_API_KEY":     &cfg.MCP.WakeEmail.APIKey,
 		"NOTIFY_HUB_LISTEN":             &cfg.Listen,
 		"NOTIFY_HUB_DB_PATH":            &cfg.DBPath,
 	} {
@@ -208,6 +218,20 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.MCP.Enabled && cfg.MCP.Token == "" {
 		return Config{}, fmt.Errorf("mcp.token is required when mcp is enabled")
+	}
+	cfg.MCP.WakeEmail.APIBaseURL = strings.TrimRight(strings.TrimSpace(cfg.MCP.WakeEmail.APIBaseURL), "/")
+	if cfg.MCP.WakeEmail.APIBaseURL == "" {
+		cfg.MCP.WakeEmail.APIBaseURL = "https://api.resend.com"
+	}
+	cfg.MCP.WakeEmail.From = strings.TrimSpace(cfg.MCP.WakeEmail.From)
+	cfg.MCP.WakeEmail.To = strings.TrimSpace(cfg.MCP.WakeEmail.To)
+	if cfg.MCP.WakeEmail.Enabled {
+		if cfg.MCP.WakeEmail.APIKey == "" {
+			return Config{}, fmt.Errorf("mcp.wake_email.api_key is required when wake_email is enabled")
+		}
+		if !strings.Contains(cfg.MCP.WakeEmail.From, "@") || !strings.Contains(cfg.MCP.WakeEmail.To, "@") {
+			return Config{}, fmt.Errorf("mcp.wake_email.from and mcp.wake_email.to must be valid email addresses")
+		}
 	}
 	return cfg, nil
 }

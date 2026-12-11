@@ -133,4 +133,23 @@ func TestMCPConfigDefaultsEnvAndValidation(t *testing.T) {
 	if !enabledCfg.MCP.Enabled || enabledCfg.MCP.Token != "env-mcp-secret" || enabledCfg.MCP.DefaultAgent != "custom" {
 		t.Fatalf("unexpected enabled mcp config: %+v", enabledCfg.MCP)
 	}
+	if enabledCfg.MCP.WakeEmail.APIBaseURL != "https://api.resend.com" {
+		t.Fatalf("unexpected wake_email default base url: %+v", enabledCfg.MCP.WakeEmail)
+	}
+	for _, invalid := range []string{
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"wake_email":{"enabled":true,"from":"a@b.de","to":"c@muse.ai"}}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"wake_email":{"enabled":true,"api_key":"re_1","from":"bad","to":"c@muse.ai"}}}`,
+	} {
+		if _, err := Load(writeConfig(t, invalid)); err == nil {
+			t.Fatalf("Load(%s) unexpectedly succeeded", invalid)
+		}
+	}
+	t.Setenv("NOTIFY_HUB_RESEND_API_KEY", "re_env_key")
+	wakeCfg, err := Load(writeConfig(t, `{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"wake_email":{"enabled":true,"from":"bot@azhen.de","to":"me@muse.ai"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !wakeCfg.MCP.WakeEmail.Enabled || wakeCfg.MCP.WakeEmail.APIKey != "re_env_key" || wakeCfg.MCP.WakeEmail.From != "bot@azhen.de" || wakeCfg.MCP.WakeEmail.To != "me@muse.ai" {
+		t.Fatalf("unexpected wake_email config: %+v", wakeCfg.MCP.WakeEmail)
+	}
 }

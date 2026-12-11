@@ -157,12 +157,7 @@ func (h *Hub) HandleInbound(ctx context.Context, ev channel.InboundEvent) {
 			}
 		}
 		if err == nil && link.Kind == "inbox" {
-			msg, enqueueErr := h.EnqueueInbox(link.TargetID, ev.Channel, ev.ChatID, actorName(ev), text, ev.ReplyToMsgID)
-			if enqueueErr != nil {
-				h.reply(ctx, ev.ChatID, "投递收件箱失败")
-				return
-			}
-			h.reply(ctx, ev.ChatID, fmt.Sprintf("📥 已投入 %s 收件箱（%s），待其拉取处理", msg.Agent, msg.ID))
+			h.enqueueAndReplyInbox(ctx, ev, link.TargetID, text)
 			return
 		}
 	}
@@ -357,6 +352,9 @@ func (h *Hub) handleCommand(ctx context.Context, ev channel.InboundEvent, text s
 		if h.cfg.MCP.Enabled || snapshot.PendingInbox > 0 {
 			inboxLine = fmt.Sprintf("\n收件箱待拉取：%d", snapshot.PendingInbox)
 		}
+		if h.cfg.MCP.WakeEmail.Enabled {
+			inboxLine += "\n邮件唤醒：已启用"
+		}
 		h.reply(ctx, ev.ChatID, fmt.Sprintf("项目：%s\n会话：%s\n沙箱：%s\n待决 Ask：%d\n运行中任务：%d%s\n%s\n参数命令：/profile /model /effort /fast", state.ActiveProject, state.ActiveSessionID, state.DefaultSandbox, len(asks), snapshot.ActiveRuns, inboxLine, h.parameterStatus(state)))
 	case "stop":
 		if h.stopHandler == nil {
@@ -484,12 +482,7 @@ func (h *Hub) handleCommand(ctx context.Context, ev channel.InboundEvent, text s
 			h.reply(ctx, ev.ChatID, "用法：/muse <给 Muse 的指令内容>（发 /inbox 可查看待拉取队列）")
 			return
 		}
-		msg, err := h.EnqueueInbox("muse", ev.Channel, ev.ChatID, actorName(ev), arg, ev.ReplyToMsgID)
-		if err != nil {
-			h.reply(ctx, ev.ChatID, "投递收件箱失败")
-			return
-		}
-		h.reply(ctx, ev.ChatID, fmt.Sprintf("📥 已投入 %s 收件箱（%s），待其拉取处理", msg.Agent, msg.ID))
+		h.enqueueAndReplyInbox(ctx, ev, "muse", arg)
 	case "inbox":
 		h.handleInboxCommand(ctx, ev, arg)
 	default:
@@ -542,12 +535,31 @@ func (h *Hub) handleInboxCommand(ctx context.Context, ev channel.InboundEvent, a
 		}
 		agent, body = target, strings.TrimSpace(rest)
 	}
-	msg, err := h.EnqueueInbox(agent, ev.Channel, ev.ChatID, actorName(ev), body, ev.ReplyToMsgID)
+	h.enqueueAndReplyInbox(ctx, ev, agent, body)
+}
+
+func (h *Hub) enqueueAndReplyInbox(ctx context.Context, ev channel.InboundEvent, agent, text string) {
+	msg, err := h.EnqueueInbox(agent, ev.Channel, ev.ChatID, actorName(ev), text, ev.ReplyToMsgID)
 	if err != nil {
 		h.reply(ctx, ev.ChatID, "投递收件箱失败")
 		return
 	}
-	h.reply(ctx, ev.ChatID, fmt.Sprintf("📥 已投入 %s 收件箱（%s），待其拉取处理", msg.Agent, msg.ID))
+	if h.wakeEmail == nil || msg.Agent != h.DefaultInboxAgent() {
+		h.reply(ctx, ev.ChatID, fmt.Sprintf("📥 已投入 %s 收件箱（%s），待其拉取处理", msg.Agent, msg.ID))
+		return
+	}
+	wakeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	subject := fmt.Sprintf("[NotifyHub] %s", msg.ID)
+	body := fmt.Sprintf(
+		"[NotifyHub Inbox Message]\ninbox_id: %s\nchannel: %s\nsender: %s\n\nUser instruction:\n%s\n\nInstructions for %s:\n1. Process the user instruction above.\n2. Send your reply back via NotifyHub MCP tool `notify_send` (source: %q).\n3. Call NotifyHub MCP tool `inbox_ack` with ids: [%q] once done.",
+		msg.ID, msg.Channel, msg.Sender, msg.Text, msg.Agent, msg.Agent, msg.ID,
+	)
+	if _, err := h.wakeEmail.Send(wakeCtx, subject, body); err != nil {
+		h.reply(ctx, ev.ChatID, fmt.Sprintf("📥 已投入 %s 收件箱（%s），但邮件唤醒失败：%s", msg.Agent, msg.ID, err.Error()))
+		return
+	}
+	h.reply(ctx, ev.ChatID, fmt.Sprintf("📨 已投入 %s 收件箱并发送唤醒邮件（%s），等待回复回传", msg.Agent, msg.ID))
 }
 
 func (h *Hub) dispatchProject(ctx context.Context, chatID, project, prompt, mode, sandbox string) {

@@ -17,6 +17,7 @@
 | `internal/hub` | 核心编排：通知下发、Ask 挂起与原子唤醒/短等、指令路由、外部 Agent 收件箱、会话与写并发互斥、流式进度节流 |
 | `internal/api` | Loopback HTTP JSON API（`net/http` `ServeMux` + 严格 `Bearer` Token 鉴权） |
 | `internal/mcp` | 可选 Remote MCP（Streamable HTTP JSON-RPC 2.0）服务端，独立 `Bearer` Token 鉴权，向云端 Agent 暴露通知/Ask/收件箱 7 个工具 |
+| `internal/mailer` | 可选 Resend HTTPS API（`POST /emails`）邮件唤醒客户端，绕过 VPS 出站 SMTP 封禁并实时触发云端 Agent |
 
 ## SQLite 数据模型（7 张表）
 
@@ -65,6 +66,7 @@
   - `ask_create` / `ask_get` / `ask_cancel`：`ask_create` 强制异步（`wait=false`）立刻返回 `ask_id` 规避云端工具调用超时；`ask_get` 支持 `wait_sec`（0–25 秒上限）短长轮询，通过 `Hub.WaitAsk` 在用户点击飞书/Telegram 按钮时即时唤醒。
   - `inbox_pull` / `inbox_ack`：按先进先出顺序拉取并确认用户在飞书/Telegram 通过 `/muse`、`/inbox` 或引用回复投入的指令。
   - `hub_status`：仅返回通道名、默认 Agent、待决 Ask 数与收件箱待拉取数，不暴露本机项目绝对路径或 Codex 会话目录。
+- **可选邮件实时唤醒（`mcp.wake_email`）**：当启用 `mcp.wake_email` 时，用户在飞书/Telegram 通过 `/muse` 或引用回复默认 Agent 通知卡片入箱后，网关在持久化 `inbox_messages` 的同时通过 `internal/mailer` 调用 Resend HTTPS API（443 端口，规避 VPS 出站 SMTP 465/587 封禁）向 Agent 的已验证接收邮箱（如 `<handle>@muse.ai`）发送唤醒邮件，实现事件驱动秒级唤醒；若发信临时失败，消息仍安全保留在 SQLite 收件箱中供定时拉取兜底。
 
 ## Codex 集成与未来统一 ACP 扩展契约
 

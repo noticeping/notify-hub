@@ -22,6 +22,7 @@ import (
 	"notify-hub/internal/channel/telegram"
 	"notify-hub/internal/config"
 	"notify-hub/internal/hub"
+	"notify-hub/internal/mailer"
 	"notify-hub/internal/mcp"
 	"notify-hub/internal/runner/codex"
 	"notify-hub/internal/store"
@@ -82,6 +83,9 @@ func serve(args []string) int {
 	}
 	core := hub.New(cfg, database, ch)
 	core.AttachRunner(codex.New(cfg.Codex))
+	if cfg.MCP.WakeEmail.Enabled {
+		core.AttachWakeEmail(mailer.NewResend(cfg.MCP.WakeEmail))
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {

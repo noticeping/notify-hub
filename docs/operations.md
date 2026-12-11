@@ -22,12 +22,13 @@ go build -o ~/.local/bin/notify-hub ./cmd/notify-hub
 - `telegram`：`channel` 为 `telegram` 时必填 `bot_token` 与 `allowed_chat_ids`，建议同时配置 `allowed_user_ids`。
 - `feishu`：`channel` 为 `feishu` 时必填 `app_id`、`app_secret` 与 `allowed_chat_ids`，建议同时配置 `allowed_open_ids`（用户 `open_id`）；`api_base_url` 默认 `https://open.feishu.cn`。
 - `codex`：`binary`（默认 `codex`）、`default_sandbox`（`workspace-write` 或 `read-only`，默认 `workspace-write`）、可选 `profile` / `model` / `reasoning_effort` / `fast_mode` / `service_tier`、`timeout_sec`（默认 `1800`）。
-- `mcp`：可选远程 MCP（Streamable HTTP）配置，包含 `enabled`（默认 `false`）、`token`（启用时必填，独立于 `api_token`）与 `default_agent`（默认 `"muse"`）。
+- `mcp`：可选远程 MCP（Streamable HTTP）配置，包含 `enabled`（默认 `false`）、`token`（启用时必填，独立于 `api_token`）、`default_agent`（默认 `"muse"`）以及可选 `wake_email`（Resend HTTPS API 实时邮件唤醒：`enabled`、`api_base_url`、`api_key`、`from`、`to`）。
 
 敏感字段支持环境变量覆盖（优先级高于配置文件，空环境变量不覆盖）：
 
 - `NOTIFY_HUB_API_TOKEN`
 - `NOTIFY_HUB_MCP_TOKEN`
+- `NOTIFY_HUB_RESEND_API_KEY`
 - `NOTIFY_HUB_CHANNEL`
 - `NOTIFY_HUB_TELEGRAM_BOT_TOKEN`
 - `NOTIFY_HUB_FEISHU_APP_ID`
@@ -164,7 +165,8 @@ Connect to it, guide me through entering the Bearer token, list all available to
 - **飞书 → Muse（指令与引用回复）**：
   - 在飞书**直接引用回复** Muse 发来的通知卡片，或发送 `/muse <指令内容>`（通用写法 `/inbox [@agent] <内容>`），消息自动进入 SQLite 收件箱。
   - 发 `/inbox` 查看待拉取队列，发 `/inbox clear` 清空未消费积压。
-  - 在 `muse.ai` 中配置一条定时任务（如每 5~15 分钟）：调用 `inbox_pull` 检查待处理消息 → 执行对应任务 → 调用 `inbox_ack` 确认已处理 → 用 `notify_send` 将结果发回飞书。
+  - **方式 1（秒级事件唤醒，推荐）**：启用 `mcp.wake_email`（配置 Resend `api_key`、已在 Muse 验证过的发件人 `from` 与 Muse 专属邮箱 `to: <handle>@muse.ai`）。走 Resend HTTPS API（443 端口，不受 VPS 出站 SMTP 465/587 封禁影响），飞书一发 `/muse` 或引用回复即刻唤醒 Muse，Muse 完成后通过 `notify_send` 回传飞书并 `inbox_ack`。
+  - **方式 2（定时兜底）**：亦可在 `muse.ai` 中配置一条定时任务（如每 10~15 分钟）调用 `inbox_pull` 检查待处理消息 → 执行 → `inbox_ack` → `notify_send`。
 
 ## 本地验证命令
 

@@ -32,6 +32,13 @@
   "mcp": {
     "enabled": false,
     "token": "REPLACE_WITH_MCP_BEARER_TOKEN",
-    "default_agent": "muse"
+    "default_agent": "muse",
+    "wake_email": {
+      "enabled": false,
+      "api_base_url": "https://api.resend.com",
+      "api_key": "REPLACE_WITH_RESEND_API_KEY",
+      "from": "bot@example.com",
+      "to": "your-handle@muse.ai"
+    }
   }
 }

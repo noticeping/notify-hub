@@ -23,10 +23,15 @@ type Hub struct {
 	promptHandler     func(context.Context, PromptRequest)
 	stopHandler      func(chatID, runID string) (string, bool)
 	runner            runner.Runner
+	wakeEmail         WakeEmailSender
 	activeRuns        map[string]*activeRun
 	pendingReplaces   map[string]pendingReplace
 	progressInterval  time.Duration
 	heartbeatInterval time.Duration
+}
+
+type WakeEmailSender interface {
+	Send(ctx context.Context, subject, text string) (string, error)
 }
 
 type NotifyInput struct {
@@ -190,3 +195,5 @@ func (h *Hub) Status(context.Context) (StatusSnapshot, error) {
 }
 
 func (h *Hub) Store() *store.Store { return h.store }
+
+func (h *Hub) AttachWakeEmail(sender WakeEmailSender) { h.wakeEmail = sender }

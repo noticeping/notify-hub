@@ -18,9 +18,9 @@ Status: implemented
    - `POST /mcp` 支持 `initialize`（返回协商版本与 `Mcp-Session-Id`）、通知类请求（如 `notifications/initialized` 返回 `202 Accepted`）、`ping`、`tools/list`、`tools/call`；`GET /mcp` 显式返回 `405 Method Not Allowed` + `Allow: POST, DELETE` 以兼容严格客户端探测；`DELETE /mcp` 返回 `204 No Content`。
 3. **防云端工具超时的异步 Ask + 短等唤醒**：
    - `ask_create` 固定以 `Wait: false` 异步创建飞书/Telegram 决策卡片并立即返回 `ask_id`。
-   - `Hub.WaitAsk(ctx, askID, wait)` 通过多等待者列表 `askWaiters` 配合注册后二次查库消除丢唤醒竞态；`ask_get` 将 `wait_sec` 上限裁剪为 25 秒，兼顾快速交互唤醒与代理超时安全。
-4. **飞书/Telegram → 外部 Agent 的收件箱队列与可选 Resend HTTPS 实时邮件唤醒**：
-   - `internal/store` 新增第 7 张表 `inbox_messages`（短 ID `m_<10hex>`，按 `agent` 隔离，`pending` 队列 FIFO 排序），并通过 `inbox_pull` / `inbox_ack` 提供给云端 Agent 拉取与幂等确认。
+   - `Hub.WaitAsk(ctx, askID, wait)` 通过多等待者列表 `askWaiters` 配合注册后二次查库消除丢唤醒竞态；`ask_get` 与本机回环 `GET /api/v1/asks/{id}?wait_sec=...` 均将 `wait_sec` 上限裁剪为 25 秒，兼顾快速交互唤醒与代理超时安全。
+4. **飞书/Telegram → 外部 Agent 的收件箱队列（含回环消费与入站去重）与可选 Resend HTTPS 实时邮件唤醒**：
+   - `internal/store` 第 7 张表 `inbox_messages`（短 ID `m_<10hex>`，按 `agent` 隔离，`pending` 队列 FIFO 排序，非空 `(channel, chat_id, external_msg_id)` 自动幂等去重防通道重推与重复发信），同时通过 Remote MCP `inbox_pull` / `inbox_ack` 与本机回环 `GET /api/v1/inbox` / `POST /api/v1/inbox/ack` 提供给云端 Agent 或同机协调器（如 `task-gate`）拉取与幂等确认。
    - `notify_send` 默认启用 `allow_reply: true`，通过 `message_links`（`kind="inbox"`, `target_id=reply_agent`，默认固定为 `default_agent` 而与展示标签 `source` 解耦）让用户在飞书/Telegram 直接引用回复任意 MCP 通知卡片即自动入箱；同时提供 `/muse <内容>`、`/inbox [clear|@agent <内容>|<内容>]` 显式指令，不影响既有普通文本路由到 Codex 的规则。
    - `config.WakeEmailConfig` + `internal/mailer` 提供可选的 HTTPS 实时唤醒（支持 `provider: "resend"` `POST /emails` 与 `provider: "cloudflare_temp_email"` `POST /api/send_mail`，均走 443 端口，支持环境变量覆盖与错误脱敏）：当默认 Agent 收到 `/muse` 或引用回复入箱时，同步将**用户纯文本原话（引用回复卡片时前置原卡片标题）+ 可配自然语言附言 `reply_hint`**（默认 `"回复请通过飞书 NotifyHub 发给我。"`，设 `"none"` 关闭）作为唤醒邮件发送到其已验证收件箱（如 `<handle>@muse.ai`），严禁在邮件正文中嵌入工具调用模板或系统提示词以免触发 Muse Sentinel 间接提示词注入护栏；回传飞书与 `inbox_ack` 规则由用户在 Muse 原生对话中一次性授权固化。若发信失败则保留 SQLite 收件箱记录作为兜底。
 

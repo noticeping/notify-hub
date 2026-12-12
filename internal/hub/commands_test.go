@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type recordingChannel struct {
@@ -49,19 +50,45 @@ func TestInboundAskReplyAndNormalText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "telegram", ChatID: "1", CallbackID: "cb", CallbackData: "ask:" + a.ID + ":1"})
+	link, err := db.GetMessageLink(a.Channel, "1", a.ExternalMsgID)
+	if err != nil || link.ChatID != "1" || link.TargetID != a.ID {
+		t.Fatalf("ask link=%+v err=%v", link, err)
+	}
+	if a.ChatID != "1" || a.ChoiceIndex != -1 || a.ResponseKind != "" {
+		t.Fatalf("pending=%+v", a)
+	}
+	ev := channel.InboundEvent{Channel: "telegram", ChatID: "other", UserID: "user", Username: "alice", CallbackID: "cb", CallbackData: "ask:" + a.ID + ":1", CallbackMsgID: a.ExternalMsgID}
+	h.HandleInbound(t.Context(), ev)
+	ev.ChatID = "1"
+	ev.CallbackMsgID = "wrong"
+	h.HandleInbound(t.Context(), ev)
 	got, err := db.GetAsk(a.ID)
-	if err != nil || got.ReplyChoice != "no" || len(ch.answers) != 1 || ch.answers[0] != "已提交" {
+	if err != nil || got.Status != "pending" || len(ch.answers) != 2 || ch.answers[0] == "已提交" || ch.answers[1] == "已提交" {
+		t.Fatalf("mismatch ask=%+v answers=%v err=%v", got, ch.answers, err)
+	}
+	ev.CallbackMsgID = a.ExternalMsgID
+	h.HandleInbound(t.Context(), ev)
+	got, err = db.GetAsk(a.ID)
+	if err != nil || got.Status != "answered" || got.ResponseKind != "button" || got.ChoiceIndex != 1 ||
+		got.ActorID != "user" || got.RepliedBy != "alice" || got.ReplyChoice != "no" || got.ReplyText != "" ||
+		len(ch.answers) != 3 || ch.answers[2] != "已提交" {
 		t.Fatalf("ask=%+v answers=%v err=%v", got, ch.answers, err)
 	}
-	textAsk, err := h.Ask(context.Background(), AskInput{Prompt: "reply", Options: []string{"yes"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "telegram", ChatID: "1", ReplyToMsgID: textAsk.ExternalMsgID, Text: "free text"})
-	got, err = db.GetAsk(textAsk.ID)
-	if err != nil || got.ReplyText != "free text" {
-		t.Fatalf("reply ask=%+v err=%v", got, err)
+	const hint = "已作为文本反馈记录（如需确认选项请直接点击卡片按钮）"
+	for _, tc := range []struct{ text, receipt string }{
+		{"/srv/app", "已收到回复"}, {"批准", hint}, {"同意", hint}, {"YES", hint}, {"free text", "已收到回复"},
+	} {
+		textAsk, err := h.Ask(t.Context(), AskInput{Prompt: "reply", Options: []string{"yes"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.HandleInbound(t.Context(), channel.InboundEvent{Channel: "telegram", ChatID: "1", UserID: "user", Username: "alice", ReplyToMsgID: textAsk.ExternalMsgID, Text: tc.text})
+		got, err = db.GetAsk(textAsk.ID)
+		receipt := ch.messages[len(ch.messages)-1].Text
+		if err != nil || got.ReplyText != tc.text || got.ReplyChoice != "" || got.ResponseKind != "text" || got.ChoiceIndex != -1 ||
+			got.ActorID != "user" || got.RepliedBy != "alice" || receipt != tc.receipt {
+			t.Fatalf("reply ask=%+v receipt=%q err=%v", got, receipt, err)
+		}
 	}
 	pending, err := h.Ask(context.Background(), AskInput{Prompt: "still pending"})
 	if err != nil {
@@ -73,6 +100,32 @@ func TestInboundAskReplyAndNormalText(t *testing.T) {
 	got, err = db.GetAsk(pending.ID)
 	if count != 1 || err != nil || got.Status != "pending" {
 		t.Fatalf("prompt count=%d", count)
+	}
+}
+
+func TestLateAskCallbackAndCrossChatReply(t *testing.T) {
+	h, db := newTestHub(t)
+	a := store.Ask{ID: "a_expired", Status: "pending", ChatID: "one", ExternalMsgID: "card", Options: []string{"yes"}, CreatedAt: time.Now().Unix() - 10, TimeoutSec: 5}
+	if err := db.CreateAsk(a); err != nil {
+		t.Fatal(err)
+	}
+	h.HandleInbound(t.Context(), channel.InboundEvent{ChatID: "one", CallbackID: "cb", CallbackData: "ask:" + a.ID + ":0", CallbackMsgID: "card"})
+	got, err := db.GetAsk(a.ID)
+	if err != nil || got.Status != "pending" || got.ResponseKind != "" || got.ChoiceIndex != -1 {
+		t.Fatalf("late callback=%+v err=%v", got, err)
+	}
+	a.ID = "a_live"
+	a.TimeoutSec = 60
+	if err := db.CreateAsk(a); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutMessageLink(store.MessageLink{Channel: "noop", ExternalMsgID: "card", Kind: "ask", TargetID: a.ID}); err != nil {
+		t.Fatal(err)
+	}
+	h.HandleInbound(t.Context(), channel.InboundEvent{Channel: "noop", ChatID: "two", ReplyToMsgID: "card", Text: "yes"})
+	got, err = db.GetAsk(a.ID)
+	if err != nil || got.Status != "pending" {
+		t.Fatalf("cross-chat reply=%+v err=%v", got, err)
 	}
 }
 
@@ -264,7 +317,12 @@ func TestWakeEmailTriggeredForDefaultAgentInboxOnly(t *testing.T) {
 	h := New(cfg, db, ch)
 	h.AttachWakeEmail(mailer.NewResend(cfg.MCP.WakeEmail))
 
-	h.HandleInbound(context.Background(), channel.InboundEvent{Channel: "feishu", ChatID: "1", UserID: "ou_1", Text: "/muse 检查今日邮件\n并整理摘要"})
+	ev := channel.InboundEvent{Channel: "feishu", ChatID: "1", UserID: "ou_1", MessageID: "msg-1", Text: "/muse 检查今日邮件\n并整理摘要"}
+	h.HandleInbound(t.Context(), ev)
+	h.HandleInbound(t.Context(), ev)
+	if len(ch.messages) != 1 {
+		t.Fatalf("duplicate receipts: %+v", ch.messages)
+	}
 	wantBody := "检查今日邮件\n并整理摘要\n\n回复请通过飞书 NotifyHub 发给我。"
 	if len(sent) != 1 || sent[0].Subject != "检查今日邮件 并整理摘要" || sent[0].Text != wantBody || !strings.Contains(ch.messages[len(ch.messages)-1].Text, "发送唤醒邮件") {
 		t.Fatalf("sent=%+v msgs=%+v", sent, ch.messages)

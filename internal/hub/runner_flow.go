@@ -325,6 +325,7 @@ func (h *Hub) handlePrompt(ctx context.Context, req PromptRequest) {
 	if sendErr == nil && session != nil {
 		_ = h.store.PutMessageLink(store.MessageLink{
 			Channel:       h.ch.Name(),
+			ChatID:        req.ChatID,
 			ExternalMsgID: messageID,
 			Kind:          "run_result",
 			TargetID:      session.ID,

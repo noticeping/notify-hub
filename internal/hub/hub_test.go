@@ -43,7 +43,7 @@ func TestNotifyAndWaitedAskResolution(t *testing.T) {
 	}
 	result := make(chan answer, 1)
 	go func() {
-		a, err := h.Ask(context.Background(), AskInput{Source: "test", Prompt: "continue?", Options: []string{"yes"}, Timeout: time.Second, Wait: true})
+		a, err := h.Ask(context.Background(), AskInput{Source: "test", Prompt: "continue?", Options: []string{"yes"}, Timeout: 5 * time.Second, Wait: true})
 		result <- answer{a, err}
 	}()
 	var pending []store.Ask
@@ -118,5 +118,54 @@ func TestWaitAskWakesOnResolveAndReturnsPendingOnShortWait(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("WaitAsk did not wake after resolve")
+	}
+}
+
+func TestSchedulePendingAsksAfterRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "restart.db")
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	for _, a := range []store.Ask{
+		{ID: "due", Status: "pending", CreatedAt: now.Unix() - 5, TimeoutSec: 5},
+		{ID: "soon", Status: "pending", CreatedAt: now.Unix() - 59, TimeoutSec: 60},
+		{ID: "unlimited", Status: "pending", CreatedAt: now.Unix() - 10},
+	} {
+		if err := db.CreateAsk(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.RecoverInterrupted(now.Unix() - 1); err != nil {
+		t.Fatal(err)
+	}
+	h := New(config.Config{}, db, &channel.NoopChannel{})
+	if err := h.SchedulePendingAsks(now); err != nil {
+		t.Fatal(err)
+	}
+	due, err := db.GetAsk("due")
+	if err != nil || due.Status != "timeout" || due.ResponseKind != "system" || due.ChoiceIndex != -1 {
+		t.Fatalf("due=%+v err=%v", due, err)
+	}
+	soon, err := db.GetAsk("soon")
+	if err != nil || soon.Status != "pending" {
+		t.Fatalf("early timeout=%+v err=%v", soon, err)
+	}
+	soon, err = h.WaitAsk(t.Context(), "soon", 3*time.Second)
+	if err != nil || soon.Status != "timeout" || soon.ResponseKind != "system" || soon.ChoiceIndex != -1 {
+		t.Fatalf("timer=%+v err=%v", soon, err)
+	}
+	unlimited, err := db.GetAsk("unlimited")
+	if err != nil || unlimited.Status != "pending" {
+		t.Fatalf("unlimited=%+v err=%v", unlimited, err)
 	}
 }

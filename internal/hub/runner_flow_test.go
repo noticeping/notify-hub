@@ -131,8 +131,8 @@ esac
 	}
 	ch.mu.Unlock()
 
-	link, err := database.GetMessageLink("telegram", resultMsgID)
-	if err != nil || link.Kind != "run_result" || link.TargetID != sessions[0].ID {
+	link, err := database.GetMessageLink("telegram", "1", resultMsgID)
+	if err != nil || link.ChatID != "1" || link.Kind != "run_result" || link.TargetID != sessions[0].ID {
 		t.Fatalf("link=%+v err=%v", link, err)
 	}
 

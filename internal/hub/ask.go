@@ -27,7 +27,7 @@ func (h *Hub) Ask(ctx context.Context, input AskInput) (store.Ask, error) {
 		timeout = 10 * time.Minute
 	}
 	a := store.Ask{
-		ID: id, Source: input.Source, Prompt: input.Prompt, Options: input.Options,
+		ID: id, ChatID: h.ch.DefaultChatID(), ChoiceIndex: -1, Source: input.Source, Prompt: input.Prompt, Options: input.Options,
 		TimeoutSec: int64(timeout.Seconds()), Channel: h.ch.Name(), Status: "pending", CreatedAt: time.Now().Unix(),
 	}
 	if err := h.store.CreateAsk(a); err != nil {
@@ -42,24 +42,19 @@ func (h *Hub) Ask(ctx context.Context, input AskInput) (store.Ask, error) {
 	for i, option := range a.Options {
 		buttons = append(buttons, []channel.Button{{Text: option, Data: fmt.Sprintf("ask:%s:%d", a.ID, i)}})
 	}
-	msgID, err := h.ch.Send(ctx, channel.OutboundMessage{ChatID: h.ch.DefaultChatID(), Text: a.Prompt, Buttons: buttons})
+	msgID, err := h.ch.Send(ctx, channel.OutboundMessage{ChatID: a.ChatID, Text: a.Prompt, Buttons: buttons})
+	if err == nil {
+		a.ExternalMsgID = msgID
+		err = h.store.SetAskMessage(a.ID, msgID)
+	}
+	if err == nil {
+		err = h.store.PutMessageLink(store.MessageLink{
+			Channel: a.Channel, ChatID: a.ChatID, ExternalMsgID: msgID, Kind: "ask", TargetID: a.ID, CreatedAt: time.Now().Unix(),
+		})
+	}
 	if err != nil {
-		h.finishAsk(context.Background(), a.ID, "failed", "", err.Error(), "")
-		a.Status = "failed"
-		return a, err
-	}
-	a.ExternalMsgID = msgID
-	if err := h.store.SetAskMessage(a.ID, msgID); err != nil {
-		h.finishAsk(context.Background(), a.ID, "failed", "", err.Error(), "")
-		a.Status = "failed"
-		return a, err
-	}
-	if err := h.store.PutMessageLink(store.MessageLink{
-		Channel: a.Channel, ExternalMsgID: msgID, Kind: "ask", TargetID: a.ID, CreatedAt: time.Now().Unix(),
-	}); err != nil {
-		h.finishAsk(context.Background(), a.ID, "failed", "", err.Error(), "")
-		a.Status = "failed"
-		return a, err
+		failed, _, _ := h.finishAsk(context.Background(), store.ResolveAskParams{ID: a.ID, Status: "failed", Text: err.Error()}, "")
+		return failed, err
 	}
 	if !input.Wait {
 		time.AfterFunc(timeout, func() { h.ExpireAsk(context.Background(), a.ID) })
@@ -79,54 +74,67 @@ func (h *Hub) Ask(ctx context.Context, input AskInput) (store.Ask, error) {
 	}
 }
 
-func (h *Hub) ResolveAsk(ctx context.Context, askID, choice, text, repliedBy string) (store.Ask, bool, error) {
-	a, err := h.store.GetAsk(askID)
+func (h *Hub) SchedulePendingAsks(now time.Time) error {
+	pending, err := h.store.ListPendingAsks()
 	if err != nil {
-		return store.Ask{}, false, err
+		return err
 	}
-	answeredAt := time.Now().Unix()
-	updated, err := h.store.ResolveAsk(askID, "answered", choice, text, repliedBy, answeredAt)
-	if err != nil || !updated {
-		return a, updated, err
+	for _, a := range pending {
+		if a.TimeoutSec <= 0 {
+			continue
+		}
+		remaining := time.Unix(a.CreatedAt+a.TimeoutSec, 0).Sub(now)
+		if remaining <= 0 {
+			if err := h.ExpireAsk(context.Background(), a.ID); err != nil {
+				return err
+			}
+			continue
+		}
+		time.AfterFunc(remaining, func() { h.ExpireAsk(context.Background(), a.ID) })
 	}
-	a.Status, a.ReplyChoice, a.ReplyText, a.RepliedBy, a.AnsweredAt = "answered", choice, text, repliedBy, answeredAt
-	h.notifyWaiter(a)
-	done := "已处理"
-	if choice != "" {
-		done = "已处理：" + choice
-	}
-	chatID := h.ch.DefaultChatID()
-	if err := h.ch.Edit(ctx, chatID, a.ExternalMsgID, channel.OutboundMessage{ChatID: chatID, Text: askResultText(a, done)}); err != nil {
-		return a, true, err
-	}
-	return a, true, nil
+	return nil
+}
+
+// ResolveAsk preserves legacy replies without attributing a button click to them.
+func (h *Hub) ResolveAsk(ctx context.Context, askID, choice, text, repliedBy string) (store.Ask, bool, error) {
+	return h.finishAsk(ctx, store.ResolveAskParams{
+		ID: askID, Status: "answered", Choice: choice, Text: text, RepliedBy: repliedBy, ChoiceIndex: -1, EnforceDeadline: true,
+	}, "已处理")
 }
 
 func (h *Hub) CancelAsk(ctx context.Context, askID string) error {
-	return h.finishAsk(ctx, askID, "canceled", "", "", "已取消")
+	_, _, err := h.finishAsk(ctx, store.ResolveAskParams{ID: askID, Status: "canceled"}, "已取消")
+	return err
 }
 
 func (h *Hub) ExpireAsk(ctx context.Context, askID string) error {
-	return h.finishAsk(ctx, askID, "timeout", "", "", "已超时")
+	_, _, err := h.finishAsk(ctx, store.ResolveAskParams{ID: askID, Status: "timeout"}, "已超时")
+	return err
 }
 
-func (h *Hub) finishAsk(ctx context.Context, askID, status, choice, text, marker string) error {
-	a, err := h.store.GetAsk(askID)
+func (h *Hub) finishAsk(ctx context.Context, p store.ResolveAskParams, marker string) (store.Ask, bool, error) {
+	p.AnsweredAt = time.Now().Unix()
+	updated, err := h.store.ResolveAsk(p)
 	if err != nil {
-		return err
+		return store.Ask{}, false, err
 	}
-	answeredAt := time.Now().Unix()
-	updated, err := h.store.ResolveAsk(askID, status, choice, text, "", answeredAt)
+	a, err := h.store.GetAsk(p.ID)
 	if err != nil || !updated {
-		return err
+		return a, updated, err
 	}
-	a.Status, a.ReplyChoice, a.ReplyText, a.AnsweredAt = status, choice, text, answeredAt
 	h.notifyWaiter(a)
 	if marker == "" {
-		return nil
+		return a, true, nil
 	}
-	chatID := h.ch.DefaultChatID()
-	return h.ch.Edit(ctx, chatID, a.ExternalMsgID, channel.OutboundMessage{ChatID: chatID, Text: askResultText(a, marker)})
+	if p.Choice != "" {
+		marker += "：" + p.Choice
+	}
+	chatID := a.ChatID
+	if chatID == "" {
+		chatID = h.ch.DefaultChatID()
+	}
+	err = h.ch.Edit(ctx, chatID, a.ExternalMsgID, channel.OutboundMessage{ChatID: chatID, Text: askResultText(a, marker)})
+	return a, true, err
 }
 
 func (h *Hub) WaitAsk(ctx context.Context, askID string, wait time.Duration) (store.Ask, error) {

@@ -27,6 +27,8 @@ func NewServer(h *hub.Hub, token string) http.Handler {
 	mux.HandleFunc("POST /api/v1/asks", s.createAsk)
 	mux.HandleFunc("GET /api/v1/asks/{id}", s.getAsk)
 	mux.HandleFunc("POST /api/v1/asks/{id}/cancel", s.cancelAsk)
+	mux.HandleFunc("GET /api/v1/inbox", s.listInbox)
+	mux.HandleFunc("POST /api/v1/inbox/ack", s.ackInbox)
 	mux.HandleFunc("GET /api/v1/status", s.status)
 	return s.authorize(mux)
 }
@@ -55,11 +57,13 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 }
 
 type notificationRequest struct {
-	Source    string `json:"source"`
-	Level     string `json:"level"`
-	Title     string `json:"title"`
-	Body      string `json:"body"`
-	SessionID string `json:"session_id"`
+	Source       string `json:"source"`
+	Level        string `json:"level"`
+	Title        string `json:"title"`
+	Body         string `json:"body"`
+	SessionID    string `json:"session_id"`
+	ReplyToInbox bool   `json:"reply_to_inbox"`
+	InboxAgent   string `json:"inbox_agent"`
 }
 
 func (s *Server) createNotification(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +87,7 @@ func (s *Server) createNotification(w http.ResponseWriter, r *http.Request) {
 	}
 	n, err := s.hub.Notify(r.Context(), hub.NotifyInput{
 		Source: req.Source, Level: req.Level, Title: req.Title, Body: req.Body, SessionID: req.SessionID,
+		ReplyToInbox: req.ReplyToInbox, InboxAgent: req.InboxAgent,
 	})
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
@@ -163,7 +168,17 @@ func (s *Server) createAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getAsk(w http.ResponseWriter, r *http.Request) {
-	a, err := s.hub.Store().GetAsk(r.PathValue("id"))
+	q := r.URL.Query()
+	waitSec := 0
+	if q.Has("wait_sec") {
+		parsed, err := strconv.Atoi(q.Get("wait_sec"))
+		if err != nil || parsed < 0 || parsed > 25 {
+			http.Error(w, "invalid wait_sec", http.StatusBadRequest)
+			return
+		}
+		waitSec = parsed
+	}
+	a, err := s.hub.WaitAsk(r.Context(), r.PathValue("id"), time.Duration(waitSec)*time.Second)
 	if errors.Is(err, store.ErrNotFound) {
 		http.NotFound(w, r)
 		return
@@ -195,6 +210,64 @@ func (s *Server) cancelAsk(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(a)
+}
+
+func (s *Server) listInbox(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	agent := q.Get("agent")
+	if agent == "" {
+		agent = s.hub.DefaultInboxAgent()
+	}
+	includeAcked := false
+	if q.Has("include_acked") {
+		switch q.Get("include_acked") {
+		case "true", "1":
+			includeAcked = true
+		case "false", "0":
+		default:
+			http.Error(w, "invalid include_acked", http.StatusBadRequest)
+			return
+		}
+	}
+	limit := 20
+	if q.Has("limit") {
+		parsed, err := strconv.Atoi(q.Get("limit"))
+		if err != nil || parsed < 1 || parsed > 100 {
+			http.Error(w, "invalid limit", http.StatusBadRequest)
+			return
+		}
+		limit = parsed
+	}
+	items, err := s.hub.Store().ListInboxMessages(agent, includeAcked, limit)
+	if err != nil {
+		http.Error(w, "could not list inbox messages", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(items)
+}
+
+func (s *Server) ackInbox(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Agent string   `json:"agent"`
+		IDs   []string `json:"ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.IDs) == 0 {
+		http.Error(w, "ids are required", http.StatusBadRequest)
+		return
+	}
+	if req.Agent == "" {
+		req.Agent = s.hub.DefaultInboxAgent()
+	}
+	count, err := s.hub.Store().AckInboxMessages(req.Agent, req.IDs, time.Now().Unix())
+	if err != nil {
+		http.Error(w, "could not acknowledge inbox messages", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(struct {
+		Acked int64 `json:"acked"`
+	}{Acked: count})
 }
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {

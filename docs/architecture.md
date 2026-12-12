@@ -22,12 +22,12 @@
 ## SQLite 数据模型（7 张表）
 
 1. **`notifications`**：单向通知记录与投递状态（`pending` / `sent` / `failed`）。
-2. **`asks`**：阻塞式决策记录（短 ID `a_<10hex>`），通过 `WHERE id=? AND status='pending'` 原子流转到唯一终态（`answered` / `timeout` / `canceled` / `failed`）。
+2. **`asks`**：阻塞式决策记录（短 ID `a_<10hex>`），通过 `WHERE id=? AND status='pending'` 原子流转到唯一终态（`answered` / `timeout` / `canceled` / `failed`）。用户应答与截止时间在同一条 SQL 中判定，正超时时间要求 `answered_at < created_at + timeout_sec`。启动时清理已过期决策，并按剩余时间恢复其余有期限的计时器。
 3. **`sessions`**：Agent 会话索引（短 ID `s_<10hex>`，`agent`、`external_id`、`project`、`workdir`、`title`、`last_active_at`）。
 4. **`runs`**：单次任务执行记录（`running` / `succeeded` / `failed` / `canceled`）；启动时通过 `RecoverInterrupted` 清理上次异常中断遗留。
 5. **`chat_state`**：按 `chat_id` 持久化当前默认项目、活跃会话、默认沙箱模式及聊天级参数覆盖（`profile`、`model`、`effort`、`fast_mode`），启动自动兼容旧库加列，重启不丢上下文。
-6. **`message_links`**：`(channel, external_msg_id) -> (kind, target_id)` 映射，用于飞书/Telegram Reply 精准路由到 `ask`、`run_result` 对应会话，或 `inbox` 对应外部 Agent 收件箱。
-7. **`inbox_messages`**：外部 Agent 收件箱消息队列（短 ID `m_<10hex>`，`agent`、`channel`、`chat_id`、`sender`、`text`、`reply_to_msg_id`、`status`：`pending|acked`、`created_at`、`acked_at`），承载「手机端 → 云端 Agent」的指令与引用回复。
+6. **`message_links`**：`(channel, chat_id, external_msg_id) -> (kind, target_id)` 映射，用于飞书/Telegram Reply 精准路由到 `ask`、`run_result` 对应会话，或 `inbox` 对应外部 Agent 收件箱。先匹配当前聊天，未命中时回退到空 `chat_id` 的历史链接。
+7. **`inbox_messages`**：外部 Agent 收件箱消息队列（短 ID `m_<10hex>`，`agent`、`channel`、`chat_id`、`sender`、`sender_id`、`external_msg_id`、`text`、`reply_to_msg_id`、`status`：`pending|acked`、`created_at`、`acked_at`），承载「手机端 → 云端 Agent」的指令与引用回复。非空入站消息 ID 按通道和聊天去重，重推保留原消息及确认状态，不重复唤醒。
 
 ## Loopback HTTP API
 
@@ -36,11 +36,13 @@
 | 方法与路径 | 说明 |
 | :--- | :--- |
 | `GET /api/v1/health` | 健康检查，返回 `{"ok":true}` |
-| `POST /api/v1/notifications` | 发送单向通知（`title`/`body`、`level`：`info|warn|error|success`、`source`、`session_id`） |
+| `POST /api/v1/notifications` | 发送通知（`title`/`body`、`level`：`info` / `warn` / `error` / `success`、`source`、`session_id`）。设置 `reply_to_inbox=true` 时，引用回复投递到 `inbox_agent`，省略时依次使用 `source`、默认 Agent |
 | `GET /api/v1/notifications?limit=20` | 查询最近通知（上限 100） |
 | `POST /api/v1/asks` | 创建阻塞式决策（`wait` 默认 `true` 同步等待，`false` 立即返回 `pending`） |
-| `GET /api/v1/asks/{id}` | 查询单条决策状态与结果 |
+| `GET /api/v1/asks/{id}` | 可选 `wait_sec` 为 0–25 的整数，默认立即查询。等待期满返回当前状态，不结束决策 |
 | `POST /api/v1/asks/{id}/cancel` | 主动取消待决决策 |
+| `GET /api/v1/inbox` | 返回消息数组。省略 `agent` 时使用默认 Agent。`include_acked` 接受 `true`、`false`、`1`、`0`，默认仅返回待处理消息。`limit` 为 1–100，默认 20 |
+| `POST /api/v1/inbox/ack` | 请求体包含非空 `ids` 数组和可选 `agent`，省略时使用默认 Agent。返回本次新确认的数量，如 `{"acked":1}` |
 | `GET /api/v1/status` | 返回默认项目、项目白名单、通道名、待决 Ask 数、运行中任务数与最近会话 |
 
 ## Telegram 交互协议
@@ -48,6 +50,7 @@
 - **安全与格式**：长轮询 `getUpdates`（零公网端口），启动时自动调用 `setMyCommands` 注册 `/` 菜单；入口按 `allowed_chat_ids` 与 `allowed_user_ids` 白名单过滤；消息走轻量 Markdown → 安全 HTML 渲染（`parse_mode: "HTML"`，支持围栏代码块、行内代码、加粗，未闭合标记安全转义），`<= 3800` 字符单条发送，`3800–12000` 字符按换行分段发送，`> 12000` 字符发送头部摘要并上传 `output.md` 附件；通知自动带级别图标（✅/⚠️/❌/ℹ️）与 `[source]` 来源标签；错误文本与日志脱敏，绝不回显 `bot_token`。
 - **回调前缀**（均严格控制在 64 字节上限内）：`ask:<ask_id>:<idx>`、`proj:<project>`、`sess:<session_short_id>`、`stop:<run_id>`、`replace:<pending_id>`（同项目/同会话任务冲突时一键中止当前并切换执行新指令）。
 - **指令集**：`/help`、`/projects`、`/sandbox [workspace-write|read-only]`、`/sessions`、`/use <id>`、`/bind <session_id> [project]`、`/new [project] <prompt>`、`/ro <prompt>`、`/resume_last <prompt>`（兼容 `/resume-last`）、`/profile [name|none|default]`、`/model [name|default]`、`/effort [low|medium|high|xhigh|default]`、`/fast [on|off|default]`、`/muse <内容>`、`/inbox [clear|@agent <内容>|<内容>]`、`/status`、`/stop`。
+- **Ask 回复来源** 记录聊天 `chat_id` 和通道用户标识 `actor_id`。按钮回调核对可用的聊天和卡片消息 ID，写入 `response_kind="button"` 和从 0 开始的 `choice_index`。引用 Ask 优先于斜杠命令，路径和手打「批准」都记为 `text`。系统终态记为 `system`，未应答或来源未知时为空字符串。只有按钮有选项下标，其余均为 `-1`。
 - **防误触文本路由**：仅当用户点击 Ask 按钮或显式 **Reply** 该 Ask 消息时触发决策回复；Reply `run_result` 消息自动续接对应会话；Reply 开启了 `allow_reply` 的外部 Agent 通知卡片（`kind=inbox`）自动投入对应 Agent 收件箱；其余普通文本一律发给当前活跃会话（若无则在默认项目新开），绝不误触发待决 Ask。
 
 ## 飞书长连接通道（方案 A）

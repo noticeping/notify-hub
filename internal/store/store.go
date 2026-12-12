@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -44,6 +45,10 @@ type Ask struct {
 	RepliedBy     string   `json:"replied_by"`
 	CreatedAt     int64    `json:"created_at"`
 	AnsweredAt    int64    `json:"answered_at"`
+	ChatID        string   `json:"chat_id"`
+	ResponseKind  string   `json:"response_kind"`
+	ChoiceIndex   int      `json:"choice_index"`
+	ActorID       string   `json:"actor_id"`
 }
 
 type Session struct {
@@ -87,22 +92,48 @@ type MessageLink struct {
 	Kind          string `json:"kind"`
 	TargetID      string `json:"target_id"`
 	CreatedAt     int64  `json:"created_at"`
+	ChatID        string `json:"chat_id"`
 }
 
 type InboxMessage struct {
-	ID           string `json:"id"`
-	Agent        string `json:"agent"`
-	Channel      string `json:"channel"`
-	ChatID       string `json:"chat_id"`
-	Sender       string `json:"sender"`
-	Text         string `json:"text"`
-	ReplyToMsgID string `json:"reply_to_msg_id"`
-	Status       string `json:"status"`
-	CreatedAt    int64  `json:"created_at"`
-	AckedAt      int64  `json:"acked_at"`
+	ID            string `json:"id"`
+	Agent         string `json:"agent"`
+	Channel       string `json:"channel"`
+	ChatID        string `json:"chat_id"`
+	Sender        string `json:"sender"`
+	Text          string `json:"text"`
+	ReplyToMsgID  string `json:"reply_to_msg_id"`
+	Status        string `json:"status"`
+	CreatedAt     int64  `json:"created_at"`
+	AckedAt       int64  `json:"acked_at"`
+	SenderID      string `json:"sender_id"`
+	ExternalMsgID string `json:"external_msg_id"`
 }
 
-func Open(path string) (*Store, error) {
+const createLinks = `CREATE TABLE IF NOT EXISTS message_links (
+ channel TEXT NOT NULL, chat_id TEXT NOT NULL DEFAULT '', external_msg_id TEXT NOT NULL,
+ kind TEXT NOT NULL, target_id TEXT NOT NULL, created_at INTEGER NOT NULL,
+ PRIMARY KEY (channel, chat_id, external_msg_id)
+);`
+
+func tableColumns(tx *sql.Tx, table string) (map[string]bool, error) {
+	rows, err := tx.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		columns[name] = true
+	}
+	return columns, rows.Err()
+}
+
+func Open(path string) (store *Store, err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
@@ -110,11 +141,25 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil {
+			db.Close()
+		}
+	}()
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`
 PRAGMA journal_mode=WAL;
 PRAGMA busy_timeout=5000;
-PRAGMA foreign_keys=ON;
+PRAGMA foreign_keys=ON;`)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(createLinks + `
 CREATE TABLE IF NOT EXISTS notifications (
  id TEXT PRIMARY KEY, source TEXT NOT NULL, level TEXT NOT NULL,
  title TEXT NOT NULL, body TEXT NOT NULL, session_id TEXT NOT NULL,
@@ -143,11 +188,6 @@ CREATE TABLE IF NOT EXISTS chat_state (
  default_sandbox TEXT NOT NULL, updated_at INTEGER NOT NULL,
  profile TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT '', fast_mode TEXT NOT NULL DEFAULT ''
 );
-CREATE TABLE IF NOT EXISTS message_links (
- channel TEXT NOT NULL, external_msg_id TEXT NOT NULL, kind TEXT NOT NULL,
- target_id TEXT NOT NULL, created_at INTEGER NOT NULL,
- PRIMARY KEY (channel, external_msg_id)
-);
 CREATE TABLE IF NOT EXISTS inbox_messages (
  id TEXT PRIMARY KEY, agent TEXT NOT NULL, channel TEXT NOT NULL,
  chat_id TEXT NOT NULL, sender TEXT NOT NULL, text TEXT NOT NULL,
@@ -156,43 +196,44 @@ CREATE TABLE IF NOT EXISTS inbox_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_inbox_agent_status ON inbox_messages(agent, status, created_at);`)
 	if err != nil {
-		db.Close()
 		return nil, err
 	}
-	rows, err := db.Query(`PRAGMA table_info(chat_state)`)
+	for table, definitions := range map[string][]string{
+		"chat_state":     {"profile TEXT NOT NULL DEFAULT ''", "model TEXT NOT NULL DEFAULT ''", "effort TEXT NOT NULL DEFAULT ''", "fast_mode TEXT NOT NULL DEFAULT ''"},
+		"asks":           {"chat_id TEXT NOT NULL DEFAULT ''", "response_kind TEXT NOT NULL DEFAULT ''", "choice_index INTEGER NOT NULL DEFAULT -1", "actor_id TEXT NOT NULL DEFAULT ''"},
+		"inbox_messages": {"sender_id TEXT NOT NULL DEFAULT ''", "external_msg_id TEXT NOT NULL DEFAULT ''"},
+	} {
+		columns, err := tableColumns(tx, table)
+		if err != nil {
+			return nil, err
+		}
+		for _, def := range definitions {
+			name, _, _ := strings.Cut(def, " ")
+			if columns[name] {
+				continue
+			}
+			if _, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN " + def); err != nil {
+				return nil, err
+			}
+		}
+	}
+	columns, err := tableColumns(tx, "message_links")
 	if err != nil {
-		db.Close()
 		return nil, err
 	}
-	columns := make(map[string]bool)
-	for rows.Next() {
-		var index, notNull, primaryKey int
-		var name, columnType string
-		var defaultValue sql.NullString
-		if err := rows.Scan(&index, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			rows.Close()
-			db.Close()
+	if !columns["chat_id"] {
+		if _, err := tx.Exec(`ALTER TABLE message_links RENAME TO old_message_links;` + createLinks + `
+ INSERT INTO message_links (channel, chat_id, external_msg_id, kind, target_id, created_at)
+ SELECT channel, '', external_msg_id, kind, target_id, created_at FROM old_message_links;
+ DROP TABLE old_message_links;`); err != nil {
 			return nil, err
 		}
-		columns[name] = true
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		db.Close()
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_inbox_dedup ON inbox_messages(channel, chat_id, external_msg_id)`); err != nil {
 		return nil, err
 	}
-	if err := rows.Close(); err != nil {
-		db.Close()
+	if err := tx.Commit(); err != nil {
 		return nil, err
-	}
-	for _, column := range []string{"profile", "model", "effort", "fast_mode"} {
-		if columns[column] {
-			continue
-		}
-		if _, err := db.Exec(`ALTER TABLE chat_state ADD COLUMN ` + column + ` TEXT NOT NULL DEFAULT ''`); err != nil {
-			db.Close()
-			return nil, err
-		}
 	}
 	return &Store{db: db}, nil
 }
@@ -237,11 +278,17 @@ func (s *Store) FindNotificationByExternalMsgID(channel, externalMsgID string) (
 	return n, err
 }
 
+const askColumns = `id, source, prompt, options_json, timeout_sec, channel, external_msg_id, status,
+ reply_choice, reply_text, replied_by, created_at, answered_at, chat_id, response_kind, choice_index, actor_id`
+
 func (s *Store) CreateAsk(a Ask) error {
+	if a.ResponseKind != "button" {
+		a.ChoiceIndex = -1
+	}
 	options, _ := json.Marshal(a.Options)
-	_, err := s.db.Exec(`INSERT INTO asks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := s.db.Exec(`INSERT INTO asks (`+askColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.Source, a.Prompt, string(options), a.TimeoutSec, a.Channel, a.ExternalMsgID, a.Status,
-		a.ReplyChoice, a.ReplyText, a.RepliedBy, a.CreatedAt, a.AnsweredAt)
+		a.ReplyChoice, a.ReplyText, a.RepliedBy, a.CreatedAt, a.AnsweredAt, a.ChatID, a.ResponseKind, a.ChoiceIndex, a.ActorID)
 	return err
 }
 
@@ -250,9 +297,28 @@ func (s *Store) SetAskMessage(id, externalMsgID string) error {
 	return err
 }
 
-func (s *Store) ResolveAsk(id, status, choice, text, repliedBy string, answeredAt int64) (bool, error) {
-	result, err := s.db.Exec(`UPDATE asks SET status=?, reply_choice=?, reply_text=?, replied_by=?, answered_at=? WHERE id=? AND status='pending'`,
-		status, choice, text, repliedBy, answeredAt, id)
+type ResolveAskParams struct {
+	ID, Status, ResponseKind         string
+	ChoiceIndex                      int
+	Choice, Text, RepliedBy, ActorID string
+	AnsweredAt                       int64
+	EnforceDeadline                  bool
+}
+
+func (s *Store) ResolveAsk(p ResolveAskParams) (bool, error) {
+	query := `UPDATE asks SET status=?, reply_choice=?, reply_text=?, replied_by=?, answered_at=:answeredAt,
+ response_kind=?, choice_index=?, actor_id=? WHERE id=? AND status='pending'`
+	if !p.EnforceDeadline {
+		p.ResponseKind = "system"
+	}
+	if p.ResponseKind != "button" {
+		p.ChoiceIndex = -1
+	}
+	if p.EnforceDeadline {
+		query += " AND (timeout_sec <= 0 OR created_at + timeout_sec > :answeredAt)"
+	}
+	result, err := s.db.Exec(query, p.Status, p.Choice, p.Text, p.RepliedBy, sql.Named("answeredAt", p.AnsweredAt),
+		p.ResponseKind, p.ChoiceIndex, p.ActorID, p.ID)
 	if err != nil {
 		return false, err
 	}
@@ -263,9 +329,10 @@ func (s *Store) ResolveAsk(id, status, choice, text, repliedBy string, answeredA
 func (s *Store) GetAsk(id string) (Ask, error) {
 	var a Ask
 	var options string
-	err := s.db.QueryRow(`SELECT * FROM asks WHERE id=?`, id).Scan(
+	err := s.db.QueryRow(`SELECT `+askColumns+` FROM asks WHERE id=?`, id).Scan(
 		&a.ID, &a.Source, &a.Prompt, &options, &a.TimeoutSec, &a.Channel, &a.ExternalMsgID,
-		&a.Status, &a.ReplyChoice, &a.ReplyText, &a.RepliedBy, &a.CreatedAt, &a.AnsweredAt)
+		&a.Status, &a.ReplyChoice, &a.ReplyText, &a.RepliedBy, &a.CreatedAt, &a.AnsweredAt,
+		&a.ChatID, &a.ResponseKind, &a.ChoiceIndex, &a.ActorID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Ask{}, ErrNotFound
 	}
@@ -279,7 +346,7 @@ func (s *Store) GetAsk(id string) (Ask, error) {
 }
 
 func (s *Store) ListPendingAsks() ([]Ask, error) {
-	rows, err := s.db.Query(`SELECT * FROM asks WHERE status='pending' ORDER BY created_at, rowid`)
+	rows, err := s.db.Query(`SELECT ` + askColumns + ` FROM asks WHERE status='pending' ORDER BY created_at, rowid`)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +356,8 @@ func (s *Store) ListPendingAsks() ([]Ask, error) {
 		var a Ask
 		var options string
 		if err := rows.Scan(&a.ID, &a.Source, &a.Prompt, &options, &a.TimeoutSec, &a.Channel, &a.ExternalMsgID,
-			&a.Status, &a.ReplyChoice, &a.ReplyText, &a.RepliedBy, &a.CreatedAt, &a.AnsweredAt); err != nil {
+			&a.Status, &a.ReplyChoice, &a.ReplyText, &a.RepliedBy, &a.CreatedAt, &a.AnsweredAt,
+			&a.ChatID, &a.ResponseKind, &a.ChoiceIndex, &a.ActorID); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(options), &a.Options); err != nil {
@@ -401,32 +469,50 @@ ON CONFLICT(chat_id) DO UPDATE SET active_project=excluded.active_project,
 }
 
 func (s *Store) PutMessageLink(v MessageLink) error {
-	_, err := s.db.Exec(`INSERT INTO message_links VALUES (?, ?, ?, ?, ?)
-ON CONFLICT(channel, external_msg_id) DO UPDATE SET kind=excluded.kind, target_id=excluded.target_id, created_at=excluded.created_at`,
-		v.Channel, v.ExternalMsgID, v.Kind, v.TargetID, v.CreatedAt)
+	_, err := s.db.Exec(`INSERT INTO message_links (channel, chat_id, external_msg_id, kind, target_id, created_at) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(channel, chat_id, external_msg_id) DO UPDATE SET kind=excluded.kind, target_id=excluded.target_id, created_at=excluded.created_at`,
+		v.Channel, v.ChatID, v.ExternalMsgID, v.Kind, v.TargetID, v.CreatedAt)
 	return err
 }
 
-func (s *Store) GetMessageLink(channel, externalMsgID string) (MessageLink, error) {
+func (s *Store) GetMessageLink(channel, chatID, externalMsgID string) (MessageLink, error) {
 	var v MessageLink
-	err := s.db.QueryRow(`SELECT * FROM message_links WHERE channel=? AND external_msg_id=?`, channel, externalMsgID).Scan(
-		&v.Channel, &v.ExternalMsgID, &v.Kind, &v.TargetID, &v.CreatedAt)
+	err := s.db.QueryRow(`SELECT channel, chat_id, external_msg_id, kind, target_id, created_at
+ FROM message_links WHERE channel=? AND chat_id IN (?, '') AND external_msg_id=?
+ ORDER BY chat_id=? DESC LIMIT 1`, channel, chatID, externalMsgID, chatID).Scan(
+		&v.Channel, &v.ChatID, &v.ExternalMsgID, &v.Kind, &v.TargetID, &v.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MessageLink{}, ErrNotFound
 	}
 	return v, err
 }
 
-func (s *Store) CreateInboxMessage(m InboxMessage) error {
-	_, err := s.db.Exec(`INSERT INTO inbox_messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.Agent, m.Channel, m.ChatID, m.Sender, m.Text, m.ReplyToMsgID, m.Status, m.CreatedAt, m.AckedAt)
-	return err
+const inboxColumns = `id, agent, channel, chat_id, sender, text, reply_to_msg_id, status, created_at, acked_at, sender_id, external_msg_id`
+
+func (s *Store) CreateInboxMessage(m InboxMessage) (InboxMessage, bool, error) {
+	result, err := s.db.Exec(`INSERT INTO inbox_messages (`+inboxColumns+`)
+ SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+ WHERE ? = '' OR NOT EXISTS (SELECT 1 FROM inbox_messages WHERE channel=? AND chat_id=? AND external_msg_id=?)`,
+		m.ID, m.Agent, m.Channel, m.ChatID, m.Sender, m.Text, m.ReplyToMsgID, m.Status, m.CreatedAt, m.AckedAt, m.SenderID, m.ExternalMsgID,
+		m.ExternalMsgID, m.Channel, m.ChatID, m.ExternalMsgID)
+	if err != nil {
+		return InboxMessage{}, false, err
+	}
+	count, err := result.RowsAffected()
+	if err != nil || count == 1 {
+		return m, count == 1, err
+	}
+	err = s.db.QueryRow(`SELECT `+inboxColumns+` FROM inbox_messages WHERE channel=? AND chat_id=? AND external_msg_id=?`,
+		m.Channel, m.ChatID, m.ExternalMsgID).Scan(
+		&m.ID, &m.Agent, &m.Channel, &m.ChatID, &m.Sender, &m.Text, &m.ReplyToMsgID,
+		&m.Status, &m.CreatedAt, &m.AckedAt, &m.SenderID, &m.ExternalMsgID)
+	return m, false, err
 }
 
 func (s *Store) ListInboxMessages(agent string, includeAcked bool, limit int) ([]InboxMessage, error) {
-	query := `SELECT id, agent, channel, chat_id, sender, text, reply_to_msg_id, status, created_at, acked_at FROM inbox_messages WHERE agent=? AND status='pending' ORDER BY created_at ASC, rowid ASC LIMIT ?`
+	query := `SELECT ` + inboxColumns + ` FROM inbox_messages WHERE agent=? AND status='pending' ORDER BY created_at ASC, rowid ASC LIMIT ?`
 	if includeAcked {
-		query = `SELECT id, agent, channel, chat_id, sender, text, reply_to_msg_id, status, created_at, acked_at FROM inbox_messages WHERE agent=? ORDER BY created_at DESC, rowid DESC LIMIT ?`
+		query = `SELECT ` + inboxColumns + ` FROM inbox_messages WHERE agent=? ORDER BY created_at DESC, rowid DESC LIMIT ?`
 	}
 	rows, err := s.db.Query(query, agent, limit)
 	if err != nil {
@@ -436,7 +522,8 @@ func (s *Store) ListInboxMessages(agent string, includeAcked bool, limit int) ([
 	items := make([]InboxMessage, 0)
 	for rows.Next() {
 		var m InboxMessage
-		if err := rows.Scan(&m.ID, &m.Agent, &m.Channel, &m.ChatID, &m.Sender, &m.Text, &m.ReplyToMsgID, &m.Status, &m.CreatedAt, &m.AckedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.Agent, &m.Channel, &m.ChatID, &m.Sender, &m.Text, &m.ReplyToMsgID,
+			&m.Status, &m.CreatedAt, &m.AckedAt, &m.SenderID, &m.ExternalMsgID); err != nil {
 			return nil, err
 		}
 		items = append(items, m)
@@ -498,7 +585,7 @@ func (s *Store) RecoverInterrupted(now int64) error {
 	if _, err := tx.Exec(`UPDATE runs SET status='failed', error='interrupted by restart', finished_at=? WHERE status='running'`, now); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE asks SET status='timeout', answered_at=? WHERE status='pending' AND created_at + timeout_sec <= ?`, now, now); err != nil {
+	if _, err := tx.Exec(`UPDATE asks SET status='timeout', response_kind='system', choice_index=-1, answered_at=? WHERE status='pending' AND timeout_sec > 0 AND created_at + timeout_sec <= ?`, now, now); err != nil {
 		return err
 	}
 	return tx.Commit()

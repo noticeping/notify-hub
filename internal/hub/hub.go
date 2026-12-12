@@ -15,13 +15,13 @@ import (
 )
 
 type Hub struct {
-	cfg              config.Config
-	store            *store.Store
-	ch               channel.Channel
+	cfg               config.Config
+	store             *store.Store
+	ch                channel.Channel
 	mu                sync.Mutex
 	askWaiters        map[string][]chan store.Ask
 	promptHandler     func(context.Context, PromptRequest)
-	stopHandler      func(chatID, runID string) (string, bool)
+	stopHandler       func(chatID, runID string) (string, bool)
 	runner            runner.Runner
 	wakeEmail         WakeEmailSender
 	activeRuns        map[string]*activeRun
@@ -106,7 +106,8 @@ func (h *Hub) Notify(ctx context.Context, input NotifyInput) (store.Notification
 	if input.Body != "" {
 		text += "\n" + input.Body
 	}
-	msgID, sendErr := h.ch.Send(ctx, channel.OutboundMessage{ChatID: h.ch.DefaultChatID(), Text: text})
+	chatID := h.ch.DefaultChatID()
+	msgID, sendErr := h.ch.Send(ctx, channel.OutboundMessage{ChatID: chatID, Text: text})
 	if sendErr == nil {
 		n.Status, n.ExternalMsgID = "sent", msgID
 	}
@@ -126,6 +127,7 @@ func (h *Hub) Notify(ctx context.Context, input NotifyInput) (store.Notification
 		}
 		_ = h.store.PutMessageLink(store.MessageLink{
 			Channel:       n.Channel,
+			ChatID:        chatID,
 			ExternalMsgID: msgID,
 			Kind:          "inbox",
 			TargetID:      targetAgent,
@@ -142,10 +144,10 @@ func (h *Hub) DefaultInboxAgent() string {
 	return "muse"
 }
 
-func (h *Hub) EnqueueInbox(agent, chName, chatID, sender, text, replyToMsgID string) (store.InboxMessage, error) {
+func (h *Hub) EnqueueInbox(agent, chName, chatID, sender, senderID, text, replyToMsgID, externalMsgID string) (store.InboxMessage, bool, error) {
 	id, err := newID("m")
 	if err != nil {
-		return store.InboxMessage{}, err
+		return store.InboxMessage{}, false, err
 	}
 	if agent == "" {
 		agent = h.DefaultInboxAgent()
@@ -154,20 +156,19 @@ func (h *Hub) EnqueueInbox(agent, chName, chatID, sender, text, replyToMsgID str
 		chName = h.ch.Name()
 	}
 	msg := store.InboxMessage{
-		ID:           id,
-		Agent:        agent,
-		Channel:      chName,
-		ChatID:       chatID,
-		Sender:       sender,
-		Text:         text,
-		ReplyToMsgID: replyToMsgID,
-		Status:       "pending",
-		CreatedAt:    time.Now().Unix(),
+		ID:            id,
+		Agent:         agent,
+		Channel:       chName,
+		ChatID:        chatID,
+		Sender:        sender,
+		SenderID:      senderID,
+		ExternalMsgID: externalMsgID,
+		Text:          text,
+		ReplyToMsgID:  replyToMsgID,
+		Status:        "pending",
+		CreatedAt:     time.Now().Unix(),
 	}
-	if err := h.store.CreateInboxMessage(msg); err != nil {
-		return store.InboxMessage{}, err
-	}
-	return msg, nil
+	return h.store.CreateInboxMessage(msg)
 }
 
 func (h *Hub) Status(context.Context) (StatusSnapshot, error) {

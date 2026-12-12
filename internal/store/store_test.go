@@ -23,11 +23,13 @@ func TestAskAtomicResolveAndRecovery(t *testing.T) {
 	if err := database.CreateAsk(task); err != nil {
 		t.Fatal(err)
 	}
-	updated, err := database.ResolveAsk(task.ID, "answered", "yes", "", "user", 20)
+	updated, err := database.ResolveAsk(ResolveAskParams{
+		ID: task.ID, Status: "answered", ResponseKind: "button", ChoiceIndex: 0, Choice: "yes", RepliedBy: "user", ActorID: "u1", AnsweredAt: 20, EnforceDeadline: true,
+	})
 	if err != nil || !updated {
 		t.Fatalf("first resolve: updated=%v err=%v", updated, err)
 	}
-	updated, err = database.ResolveAsk(task.ID, "canceled", "", "", "", 30)
+	updated, err = database.ResolveAsk(ResolveAskParams{ID: task.ID, Status: "canceled", AnsweredAt: 30})
 	if err != nil || updated {
 		t.Fatalf("second resolve: updated=%v err=%v", updated, err)
 	}
@@ -45,7 +47,7 @@ func TestAskAtomicResolveAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err = database.GetAsk("a_timeout")
-	if err != nil || got.Status != "timeout" {
+	if err != nil || got.Status != "timeout" || got.ResponseKind != "system" || got.ChoiceIndex != -1 {
 		t.Fatalf("recovered ask: %+v err=%v", got, err)
 	}
 	runs, err := database.ListRunningRuns()
@@ -70,7 +72,7 @@ func TestConcurrentAskResolutionHasOneWinner(t *testing.T) {
 	errorsFound := make(chan error, 2)
 	for _, status := range []string{"answered", "canceled"} {
 		go func(status string) {
-			updated, err := database.ResolveAsk("a_race", status, "", "", "", 2)
+			updated, err := database.ResolveAsk(ResolveAskParams{ID: "a_race", Status: status, ResponseKind: "text", ChoiceIndex: -1, AnsweredAt: 2, EnforceDeadline: status == "answered"})
 			results <- updated
 			errorsFound <- err
 		}(status)
@@ -161,7 +163,7 @@ func TestNotificationSessionRunChatStateAndMessageLinkCRUD(t *testing.T) {
 	if err := database.PutMessageLink(link); err != nil {
 		t.Fatal(err)
 	}
-	gotLink, err := database.GetMessageLink(link.Channel, link.ExternalMsgID)
+	gotLink, err := database.GetMessageLink(link.Channel, link.ChatID, link.ExternalMsgID)
 	if err != nil || gotLink.Kind != "ask" || gotLink.CreatedAt != 2 {
 		t.Fatalf("message link %+v err=%v", gotLink, err)
 	}
@@ -213,8 +215,8 @@ func TestInboxMessageQueueAckAndClear(t *testing.T) {
 		{ID: "m_3", Agent: "other", Channel: "feishu", ChatID: "oc_1", Sender: "ou_1", Text: "other agent", Status: "pending", CreatedAt: 15},
 	}
 	for _, msg := range msgs {
-		if err := database.CreateInboxMessage(msg); err != nil {
-			t.Fatal(err)
+		if _, created, err := database.CreateInboxMessage(msg); err != nil || !created {
+			t.Fatalf("create inbox: created=%v err=%v", created, err)
 		}
 	}
 	pending, err := database.ListInboxMessages("muse", false, 10)
@@ -248,5 +250,114 @@ func TestInboxMessageQueueAckAndClear(t *testing.T) {
 	otherPending, err := database.CountPendingInbox("other")
 	if err != nil || otherPending != 1 {
 		t.Fatalf("otherPending=%d err=%v", otherPending, err)
+	}
+}
+
+func TestOpenMigratesAskLinksAndInbox(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+ CREATE TABLE asks (
+ id TEXT PRIMARY KEY, source TEXT, prompt TEXT, options_json TEXT, timeout_sec INTEGER,
+ channel TEXT, external_msg_id TEXT, status TEXT, reply_choice TEXT, reply_text TEXT,
+ replied_by TEXT, created_at INTEGER, answered_at INTEGER);
+ INSERT INTO asks (id, source, prompt, options_json, timeout_sec, channel, external_msg_id,
+ status, reply_choice, reply_text, replied_by, created_at, answered_at)
+ VALUES ('a_old', 'test', 'continue?', '["yes"]', 60, 'telegram', 'msg', 'pending', '', '', '', 10, 0);
+ CREATE TABLE message_links (channel TEXT, external_msg_id TEXT, kind TEXT, target_id TEXT,
+ created_at INTEGER, PRIMARY KEY(channel, external_msg_id));
+ INSERT INTO message_links VALUES ('telegram','msg','ask','a_old',10);
+ CREATE TABLE inbox_messages (id TEXT PRIMARY KEY, agent TEXT, channel TEXT, chat_id TEXT,
+ sender TEXT, text TEXT, reply_to_msg_id TEXT, status TEXT, created_at INTEGER, acked_at INTEGER);
+ INSERT INTO inbox_messages VALUES ('m_old','test','telegram','chat','name','hello','','pending',10,0);`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, chat := range []string{"one", "two"} {
+		if err := database.PutMessageLink(MessageLink{Channel: "telegram", ChatID: chat, ExternalMsgID: "msg", Kind: "ask", TargetID: "a_" + chat}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+	database, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	a, err := database.GetAsk("a_old")
+	if err != nil || a.ChatID != "" || a.ActorID != "" || a.ResponseKind != "" || a.ChoiceIndex != -1 || len(a.Options) != 1 || a.Options[0] != "yes" {
+		t.Fatalf("legacy ask=%+v err=%v", a, err)
+	}
+	for chat, want := range map[string]string{"one": "a_one", "two": "a_two", "other": "a_old", "": "a_old"} {
+		link, err := database.GetMessageLink("telegram", chat, "msg")
+		if err != nil || link.TargetID != want {
+			t.Fatalf("chat=%q link=%+v err=%v", chat, link, err)
+		}
+	}
+	messages, err := database.ListInboxMessages("test", false, 10)
+	if err != nil || len(messages) != 1 || messages[0].SenderID != "" || messages[0].ExternalMsgID != "" || messages[0].Text != "hello" {
+		t.Fatalf("legacy messages=%+v err=%v", messages, err)
+	}
+}
+
+func TestAskDeadlineIsExclusive(t *testing.T) {
+	db := openTestStore(t)
+	if err := db.CreateAsk(Ask{ID: "a", Status: "pending", CreatedAt: 10, TimeoutSec: 2}); err != nil {
+		t.Fatal(err)
+	}
+	p := ResolveAskParams{ID: "a", Status: "answered", ResponseKind: "text", ChoiceIndex: -1, Text: "late", AnsweredAt: 12, EnforceDeadline: true}
+	if updated, err := db.ResolveAsk(p); err != nil || updated {
+		t.Fatalf("deadline: updated=%v err=%v", updated, err)
+	}
+	if updated, err := db.ResolveAsk(ResolveAskParams{ID: "a", Status: "timeout", AnsweredAt: 13}); err != nil || !updated {
+		t.Fatalf("timeout: updated=%v err=%v", updated, err)
+	}
+	got, err := db.GetAsk("a")
+	if err != nil || got.ResponseKind != "system" || got.ChoiceIndex != -1 || got.ReplyText != "" {
+		t.Fatalf("system ask=%+v err=%v", got, err)
+	}
+}
+
+func TestConcurrentInboxRedelivery(t *testing.T) {
+	db := openTestStore(t)
+	original := InboxMessage{Agent: "test", Channel: "telegram", ChatID: "room", ExternalMsgID: "msg", SenderID: "user", Status: "pending"}
+	type result struct {
+		msg     InboxMessage
+		created bool
+		err     error
+	}
+	results := make(chan result, 2)
+	for _, id := range []string{"m_a", "m_b"} {
+		go func() {
+			m := original
+			m.ID = id
+			got, created, err := db.CreateInboxMessage(m)
+			results <- result{got, created, err}
+		}()
+	}
+	a, b := <-results, <-results
+	if a.err != nil || b.err != nil || a.created == b.created || a.msg != b.msg || a.msg.SenderID != "user" {
+		t.Fatalf("results: %+v %+v", a, b)
+	}
+	if _, err := db.AckInboxMessages("test", []string{a.msg.ID}, 20); err != nil {
+		t.Fatal(err)
+	}
+	original.ID = "m_c"
+	if got, created, err := db.CreateInboxMessage(original); err != nil || created || got.ID != a.msg.ID || got.Status != "acked" {
+		t.Fatalf("duplicate=%+v created=%v err=%v", got, created, err)
+	}
+	original.ChatID = "other"
+	if _, created, err := db.CreateInboxMessage(original); err != nil || !created {
+		t.Fatalf("other chat created=%v err=%v", created, err)
 	}
 }

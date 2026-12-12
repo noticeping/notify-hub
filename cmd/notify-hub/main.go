@@ -82,6 +82,10 @@ func serve(args []string) int {
 		ch = feishu.New(cfg.Feishu)
 	}
 	core := hub.New(cfg, database, ch)
+	if err := core.SchedulePendingAsks(time.Now()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	core.AttachRunner(codex.New(cfg.Codex))
 	if cfg.MCP.WakeEmail.Enabled {
 		core.AttachWakeEmail(mailer.New(cfg.MCP.WakeEmail))

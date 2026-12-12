@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -133,31 +134,47 @@ func (h *Hub) HandleInbound(ctx context.Context, ev channel.InboundEvent) {
 	if text == "" {
 		return
 	}
+	var link store.MessageLink
+	if ev.ReplyToMsgID != "" {
+		link, _ = h.store.GetMessageLink(ev.Channel, ev.ChatID, ev.ReplyToMsgID)
+	}
+	if link.Kind == "ask" {
+		ask, err := h.store.GetAsk(link.TargetID)
+		if err != nil || (ask.ChatID != "" && ev.ChatID != "" && ask.ChatID != ev.ChatID) {
+			h.reply(ctx, ev.ChatID, "该决策已结束")
+			return
+		}
+		_, updated, _ := h.finishAsk(ctx, store.ResolveAskParams{
+			ID: ask.ID, Status: "answered", ResponseKind: "text", ChoiceIndex: -1, Text: text,
+			RepliedBy: actorName(ev), ActorID: ev.UserID, EnforceDeadline: true,
+		}, "已处理")
+		if !updated {
+			h.reply(ctx, ev.ChatID, "该决策已结束")
+			return
+		}
+		receipt := "已收到回复"
+		matchesOption := slices.ContainsFunc(ask.Options, func(option string) bool {
+			return strings.EqualFold(text, option)
+		})
+		if len(ask.Options) > 0 && (text == "批准" || text == "同意" || matchesOption) {
+			receipt = "已作为文本反馈记录（如需确认选项请直接点击卡片按钮）"
+		}
+		h.reply(ctx, ev.ChatID, receipt)
+		return
+	}
 	if strings.HasPrefix(text, "/") {
 		h.handleCommand(ctx, ev, text)
 		return
 	}
+	if link.Kind == "inbox" {
+		h.enqueueAndReplyInbox(ctx, ev, link.TargetID, text)
+		return
+	}
 	state := h.chatState(ev.ChatID)
-	if ev.ReplyToMsgID != "" {
-		link, err := h.store.GetMessageLink(ev.Channel, ev.ReplyToMsgID)
-		if err == nil && link.Kind == "ask" {
-			_, updated, _ := h.ResolveAsk(ctx, link.TargetID, "", text, actorName(ev))
-			if !updated {
-				h.reply(ctx, ev.ChatID, "该决策已结束")
-				return
-			}
-			h.reply(ctx, ev.ChatID, "已收到回复")
-			return
-		}
-		if err == nil && link.Kind == "run_result" {
-			session, err := h.store.GetSession(link.TargetID)
-			if err == nil {
-				h.dispatchSession(ctx, ev.ChatID, session, text, "resume", state.DefaultSandbox)
-				return
-			}
-		}
-		if err == nil && link.Kind == "inbox" {
-			h.enqueueAndReplyInbox(ctx, ev, link.TargetID, text)
+	if link.Kind == "run_result" {
+		session, err := h.store.GetSession(link.TargetID)
+		if err == nil {
+			h.dispatchSession(ctx, ev.ChatID, session, text, "resume", state.DefaultSandbox)
 			return
 		}
 	}
@@ -177,15 +194,26 @@ func (h *Hub) handleCallback(ctx context.Context, ev channel.InboundEvent) {
 	if len(parts) > 1 {
 		switch parts[0] {
 		case "ask":
-			if len(parts) == 3 {
-				ask, err := h.store.GetAsk(parts[1])
-				index, parseErr := strconv.Atoi(parts[2])
-				if err == nil && parseErr == nil && index >= 0 && index < len(ask.Options) {
-					_, updated, resolveErr := h.ResolveAsk(ctx, ask.ID, ask.Options[index], "", actorName(ev))
-					if updated && resolveErr == nil {
-						answer = "已提交"
-					}
-				}
+			if len(parts) != 3 {
+				break
+			}
+			ask, err := h.store.GetAsk(parts[1])
+			index, parseErr := strconv.Atoi(parts[2])
+			if err != nil || parseErr != nil || index < 0 || index >= len(ask.Options) {
+				break
+			}
+			if ask.ChatID != "" && ev.ChatID != "" && ask.ChatID != ev.ChatID {
+				break
+			}
+			if ev.CallbackMsgID != "" && ask.ExternalMsgID != "" && ev.CallbackMsgID != ask.ExternalMsgID {
+				break
+			}
+			_, updated, resolveErr := h.finishAsk(ctx, store.ResolveAskParams{
+				ID: ask.ID, Status: "answered", ResponseKind: "button", ChoiceIndex: index, Choice: ask.Options[index],
+				RepliedBy: actorName(ev), ActorID: ev.UserID, EnforceDeadline: true,
+			}, "已处理")
+			if updated && resolveErr == nil {
+				answer = "已提交"
 			}
 		case "proj":
 			if _, ok := h.cfg.Projects[parts[1]]; ok {
@@ -539,9 +567,12 @@ func (h *Hub) handleInboxCommand(ctx context.Context, ev channel.InboundEvent, a
 }
 
 func (h *Hub) enqueueAndReplyInbox(ctx context.Context, ev channel.InboundEvent, agent, text string) {
-	msg, err := h.EnqueueInbox(agent, ev.Channel, ev.ChatID, actorName(ev), text, ev.ReplyToMsgID)
+	msg, created, err := h.EnqueueInbox(agent, ev.Channel, ev.ChatID, actorName(ev), ev.UserID, text, ev.ReplyToMsgID, ev.MessageID)
 	if err != nil {
 		h.reply(ctx, ev.ChatID, "投递收件箱失败")
+		return
+	}
+	if !created {
 		return
 	}
 	if h.wakeEmail == nil || msg.Agent != h.DefaultInboxAgent() {

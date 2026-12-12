@@ -4,6 +4,7 @@
 
 ## 文档清单
 
-1. **[architecture.md](architecture.md)**：系统模块边界、SQLite 数据模型、Loopback HTTP API、Telegram 交互协议、Codex 集成与统一 ACP 预留契约。
-2. **[operations.md](operations.md)**：构建、配置与环境变量、守护进程启动、CLI 客户端用法、退出码与本地验证命令。
-3. **[ACTIVE.md](ACTIVE.md)**：全仓唯一滚动施工板，跟踪当前活跃任务的切片状态、验证命令与检查点（结案重置）。
+1. **[../README.md](../README.md)**：项目总览、架构图、核心特性、5 分钟快速开始与手机端指令速查。
+2. **[architecture.md](architecture.md)**：系统模块边界、SQLite 7 表数据模型、Loopback HTTP API、飞书/Telegram 交互协议、Remote MCP（Streamable HTTP）桥接、Codex 集成与统一 ACP 预留契约。
+3. **[operations.md](operations.md)**：完整部署与运维手册——构建安装、配置与环境变量全表、飞书/Telegram 后台配置、`systemd --user` 托管、Caddy/Nginx 仅反代 `/mcp` + Cloudflare 泛解析、云端 Agent（Meta Muse）双向接入与邮件唤醒、CLI 用法与排障速查表。
+4. **[ACTIVE.md](ACTIVE.md)**：全仓唯一滚动施工板，跟踪当前活跃任务的切片状态、验证命令与检查点（结案重置）。

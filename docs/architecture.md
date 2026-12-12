@@ -62,11 +62,11 @@
 - **隔离挂载与安全边界**：`notify-hub` 进程继续强制仅监听本机回环地址（`127.0.0.1` / `localhost` / `::1`）；当 `mcp.enabled: true` 时在根多路复用器额外挂载 `POST/DELETE /mcp`（由 `internal/mcp` 提供），使用独立 `mcp.token` 鉴权（与本地 `api_token` 严格隔离，互不可用）。公网接入由外部 HTTPS 反代**仅暴露 `/mcp`**，绝不反代 `/api/v1/*`。
 - **Streamable HTTP 协议**：零新增第三方依赖实现 JSON-RPC 2.0：`POST /mcp` 支持 `initialize`（协商版本并返回 `Mcp-Session-Id`）、`notifications/initialized`（返回 `202 Accepted`）、`ping`、`tools/list`、`tools/call`；`GET /mcp` 显式返回 `405 Method Not Allowed` 与 `Allow: POST, DELETE`；`DELETE /mcp` 返回 `204 No Content`。
 - **7 个工具与防超时设计**：
-  - `notify_send`：发送通知卡片到当前通道，默认 `allow_reply: true`（在 `message_links` 建立 `inbox` 引用回复路由）。
+  - `notify_send`：发送通知卡片到当前通道，默认 `allow_reply: true`（在 `message_links` 建立 `inbox` 引用回复路由，回复目标 `reply_agent` 默认固定为 `default_agent` 而与卡片显示标签 `source` 解耦）。
   - `ask_create` / `ask_get` / `ask_cancel`：`ask_create` 强制异步（`wait=false`）立刻返回 `ask_id` 规避云端工具调用超时；`ask_get` 支持 `wait_sec`（0–25 秒上限）短长轮询，通过 `Hub.WaitAsk` 在用户点击飞书/Telegram 按钮时即时唤醒。
   - `inbox_pull` / `inbox_ack`：按先进先出顺序拉取并确认用户在飞书/Telegram 通过 `/muse`、`/inbox` 或引用回复投入的指令。
   - `hub_status`：仅返回通道名、默认 Agent、待决 Ask 数与收件箱待拉取数，不暴露本机项目绝对路径或 Codex 会话目录。
-- **可选邮件实时唤醒（`mcp.wake_email`）**：当启用 `mcp.wake_email` 时，用户在飞书/Telegram 通过 `/muse` 或引用回复默认 Agent 通知卡片入箱后，网关在持久化 `inbox_messages` 的同时通过 `internal/mailer`（支持 `provider: "resend"` 与 `provider: "cloudflare_temp_email"` 两种 HTTPS 通道，均走 443 端口规避 VPS 出站 SMTP 465/587 封禁）向 Agent 的已验证接收邮箱（如 `<handle>@muse.ai`）发送唤醒邮件，实现事件驱动秒级唤醒；若发信临时失败，消息仍安全保留在 SQLite 收件箱中供定时拉取兜底。
+- **可选邮件实时唤醒（`mcp.wake_email`）**：当启用 `mcp.wake_email` 时，用户在飞书/Telegram 通过 `/muse` 或引用回复默认 Agent 通知卡片入箱后，网关在持久化 `inbox_messages` 的同时通过 `internal/mailer`（支持 `provider: "resend"` 与 `provider: "cloudflare_temp_email"` 两种 HTTPS 通道，均走 443 端口规避 VPS 出站 SMTP 465/587 封禁）向 Agent 的已验证接收邮箱（如 `<handle>@muse.ai`）发送唤醒邮件（引用回复卡片时自动附带原卡片标题），实现事件驱动秒级唤醒；若发信临时失败，消息仍安全保留在 SQLite 收件箱中供定时拉取兜底。
 
 ## Codex 集成与未来统一 ACP 扩展契约
 

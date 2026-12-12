@@ -21,8 +21,8 @@ Status: implemented
    - `Hub.WaitAsk(ctx, askID, wait)` 通过多等待者列表 `askWaiters` 配合注册后二次查库消除丢唤醒竞态；`ask_get` 将 `wait_sec` 上限裁剪为 25 秒，兼顾快速交互唤醒与代理超时安全。
 4. **飞书/Telegram → 外部 Agent 的收件箱队列与可选 Resend HTTPS 实时邮件唤醒**：
    - `internal/store` 新增第 7 张表 `inbox_messages`（短 ID `m_<10hex>`，按 `agent` 隔离，`pending` 队列 FIFO 排序），并通过 `inbox_pull` / `inbox_ack` 提供给云端 Agent 拉取与幂等确认。
-   - `notify_send` 默认启用 `allow_reply: true`，通过 `message_links`（`kind="inbox"`, `target_id=source`）让用户在飞书/Telegram 直接引用回复通知卡片即自动入箱；同时提供 `/muse <内容>`、`/inbox [clear|@agent <内容>|<内容>]` 显式指令，不影响既有普通文本路由到 Codex 的规则。
-   - `config.WakeEmailConfig` + `internal/mailer` 提供可选的 HTTPS 实时唤醒（支持 `provider: "resend"` `POST /emails` 与 `provider: "cloudflare_temp_email"` `POST /api/send_mail`，均走 443 端口，支持环境变量覆盖与错误脱敏）：当默认 Agent 收到 `/muse` 或引用回复入箱时，同步将**用户纯文本原话 + 可配自然语言附言 `reply_hint`**（默认 `"回复请通过飞书 NotifyHub 发给我。"`，设 `"none"` 关闭）作为唤醒邮件发送到其已验证收件箱（如 `<handle>@muse.ai`），严禁在邮件正文中嵌入工具调用模板或系统提示词以免触发 Muse Sentinel 间接提示词注入护栏；回传飞书与 `inbox_ack` 规则由用户在 Muse 原生对话中一次性授权固化。若发信失败则保留 SQLite 收件箱记录作为兜底。
+   - `notify_send` 默认启用 `allow_reply: true`，通过 `message_links`（`kind="inbox"`, `target_id=reply_agent`，默认固定为 `default_agent` 而与展示标签 `source` 解耦）让用户在飞书/Telegram 直接引用回复任意 MCP 通知卡片即自动入箱；同时提供 `/muse <内容>`、`/inbox [clear|@agent <内容>|<内容>]` 显式指令，不影响既有普通文本路由到 Codex 的规则。
+   - `config.WakeEmailConfig` + `internal/mailer` 提供可选的 HTTPS 实时唤醒（支持 `provider: "resend"` `POST /emails` 与 `provider: "cloudflare_temp_email"` `POST /api/send_mail`，均走 443 端口，支持环境变量覆盖与错误脱敏）：当默认 Agent 收到 `/muse` 或引用回复入箱时，同步将**用户纯文本原话（引用回复卡片时前置原卡片标题）+ 可配自然语言附言 `reply_hint`**（默认 `"回复请通过飞书 NotifyHub 发给我。"`，设 `"none"` 关闭）作为唤醒邮件发送到其已验证收件箱（如 `<handle>@muse.ai`），严禁在邮件正文中嵌入工具调用模板或系统提示词以免触发 Muse Sentinel 间接提示词注入护栏；回传飞书与 `inbox_ack` 规则由用户在 Muse 原生对话中一次性授权固化。若发信失败则保留 SQLite 收件箱记录作为兜底。
 
 ## Alternatives considered
 

@@ -238,6 +238,7 @@ func (s *Server) toolNotifySend(ctx context.Context, rawArgs json.RawMessage) ([
 		Level      string `json:"level"`
 		Source     string `json:"source"`
 		AllowReply *bool  `json:"allow_reply"`
+		ReplyAgent string `json:"reply_agent"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return nil, false, fmt.Errorf("invalid arguments: %w", err)
@@ -260,12 +261,17 @@ func (s *Server) toolNotifySend(ctx context.Context, rawArgs json.RawMessage) ([
 	if args.AllowReply != nil {
 		allowReply = *args.AllowReply
 	}
+	replyAgent := strings.TrimSpace(args.ReplyAgent)
+	if replyAgent == "" {
+		replyAgent = s.hub.DefaultInboxAgent()
+	}
 	n, err := s.hub.Notify(ctx, hub.NotifyInput{
 		Source:       strings.TrimSpace(args.Source),
 		Level:        args.Level,
 		Title:        args.Title,
 		Body:         args.Body,
 		ReplyToInbox: allowReply,
+		InboxAgent:   replyAgent,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("notify failed: %w", err)
@@ -273,7 +279,8 @@ func (s *Server) toolNotifySend(ctx context.Context, rawArgs json.RawMessage) ([
 	data, _ := json.Marshal(struct {
 		Notification store.Notification `json:"notification"`
 		ReplyToInbox bool               `json:"reply_to_inbox"`
-	}{Notification: n, ReplyToInbox: allowReply})
+		ReplyAgent   string             `json:"reply_agent,omitempty"`
+	}{Notification: n, ReplyToInbox: allowReply, ReplyAgent: replyAgent})
 	return data, false, nil
 }
 
@@ -455,15 +462,16 @@ func toolDefinitions() []toolDefinition {
 	return []toolDefinition{
 		{
 			Name:        "notify_send",
-			Description: "Send a one-way notification card to the user's configured chat channel (Feishu/Telegram). When allow_reply is true (default), user replies to that card are queued into the agent inbox for inbox_pull.",
+			Description: "Send a one-way notification card to the user's configured chat channel (Feishu/Telegram). When allow_reply is true (default), user replies to that card are routed to reply_agent (defaulting to configured default_agent, independent of display source) and trigger wake email if enabled.",
 			InputSchema: jsonSchema{
 				Type: "object",
 				Properties: map[string]schemaProperty{
 					"title":       {Type: "string", Description: "Short notification title"},
 					"body":        {Type: "string", Description: "Notification markdown/text body"},
 					"level":       {Type: "string", Description: "Severity badge", Enum: []string{"info", "warn", "error", "success"}},
-					"source":      {Type: "string", Description: "Agent/source tag (defaults to configured default_agent, e.g. muse)"},
-					"allow_reply": {Type: "boolean", Description: "Allow user replies to this notification card to queue into inbox (default true)"},
+					"source":      {Type: "string", Description: "Display source tag on the card (defaults to configured default_agent, e.g. muse)"},
+					"allow_reply": {Type: "boolean", Description: "Allow user replies to this notification card to route to inbox/wake email (default true)"},
+					"reply_agent": {Type: "string", Description: "Inbox agent receiving card replies (defaults to configured default_agent, e.g. muse)"},
 				},
 			},
 		},

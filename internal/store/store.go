@@ -227,6 +227,16 @@ func (s *Store) ListNotifications(limit int) ([]Notification, error) {
 	return items, rows.Err()
 }
 
+func (s *Store) FindNotificationByExternalMsgID(channel, externalMsgID string) (Notification, error) {
+	var n Notification
+	err := s.db.QueryRow(`SELECT * FROM notifications WHERE channel=? AND external_msg_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1`, channel, externalMsgID).Scan(
+		&n.ID, &n.Source, &n.Level, &n.Title, &n.Body, &n.SessionID, &n.Channel, &n.ExternalMsgID, &n.Status, &n.Error, &n.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Notification{}, ErrNotFound
+	}
+	return n, err
+}
+
 func (s *Store) CreateAsk(a Ask) error {
 	options, _ := json.Marshal(a.Options)
 	_, err := s.db.Exec(`INSERT INTO asks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

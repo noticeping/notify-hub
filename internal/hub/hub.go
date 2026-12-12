@@ -41,6 +41,7 @@ type NotifyInput struct {
 	Body         string
 	SessionID    string
 	ReplyToInbox bool
+	InboxAgent   string
 }
 
 type StatusSnapshot struct {
@@ -115,12 +116,19 @@ func (h *Hub) Notify(ctx context.Context, input NotifyInput) (store.Notification
 	if err := h.store.UpdateNotificationDelivery(n.ID, n.Status, n.ExternalMsgID, n.Error); err != nil {
 		return n, err
 	}
-	if sendErr == nil && input.ReplyToInbox && input.Source != "" && msgID != "" {
+	if sendErr == nil && input.ReplyToInbox && msgID != "" {
+		targetAgent := input.InboxAgent
+		if targetAgent == "" {
+			targetAgent = input.Source
+		}
+		if targetAgent == "" {
+			targetAgent = h.DefaultInboxAgent()
+		}
 		_ = h.store.PutMessageLink(store.MessageLink{
 			Channel:       n.Channel,
 			ExternalMsgID: msgID,
 			Kind:          "inbox",
-			TargetID:      input.Source,
+			TargetID:      targetAgent,
 			CreatedAt:     time.Now().Unix(),
 		})
 	}

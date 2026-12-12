@@ -550,12 +550,19 @@ func (h *Hub) enqueueAndReplyInbox(ctx context.Context, ev channel.InboundEvent,
 	}
 	wakeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	subject := shortenTitle(strings.Join(strings.Fields(msg.Text), " "), 40)
+	content := msg.Text
+	if ev.ReplyToMsgID != "" {
+		orig, origErr := h.store.FindNotificationByExternalMsgID(msg.Channel, ev.ReplyToMsgID)
+		if origErr == nil && strings.TrimSpace(orig.Title) != "" {
+			content = fmt.Sprintf("回复「%s」：\n%s", strings.TrimSpace(orig.Title), msg.Text)
+		}
+	}
+	subject := shortenTitle(strings.Join(strings.Fields(content), " "), 40)
 	hint := strings.TrimSpace(h.cfg.MCP.WakeEmail.ReplyHint)
 	if hint == "" {
 		hint = "回复请通过飞书 NotifyHub 发给我。"
 	}
-	body := msg.Text
+	body := content
 	if hint != "none" {
 		body += "\n\n" + hint
 	}

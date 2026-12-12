@@ -101,6 +101,10 @@ func TestNotificationSessionRunChatStateAndMessageLinkCRUD(t *testing.T) {
 	if err != nil || len(notifications) != 1 || notifications[0].Status != "sent" || notifications[0].ExternalMsgID != "msg-1" {
 		t.Fatalf("notifications %+v err=%v", notifications, err)
 	}
+	foundNotif, err := database.FindNotificationByExternalMsgID("", "msg-1")
+	if err != nil || foundNotif.ID != "n_test" || foundNotif.Title != "build" {
+		t.Fatalf("foundNotif %+v err=%v", foundNotif, err)
+	}
 	session := Session{ID: "s_test", Agent: "codex", ExternalID: "external-1", Project: "work", Workdir: "/tmp", Title: "task", CreatedAt: 1, LastActiveAt: 1}
 	if err := database.CreateSession(session); err != nil {
 		t.Fatal(err)

@@ -116,7 +116,7 @@ func TestMCPAuthMethodsAndHandshake(t *testing.T) {
 func TestMCPNotifyAskAndInboxBidirectionalFlow(t *testing.T) {
 	core, db, handler := setupMCP(t)
 
-	notifyRec := postRPC(t, handler, "mcp-secret", "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"notify_send","arguments":{"title":"Muse 汇总","body":"今日已完成","level":"success"}}}`)
+	notifyRec := postRPC(t, handler, "mcp-secret", "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"notify_send","arguments":{"title":"Muse 汇总","body":"今日已完成","level":"success","source":"checkin-linuxdo2"}}}`)
 	notifyText, isErr := decodeToolText(t, notifyRec)
 	if isErr {
 		t.Fatalf("notify_send error: %s", notifyText)
@@ -124,11 +124,12 @@ func TestMCPNotifyAskAndInboxBidirectionalFlow(t *testing.T) {
 	var notifyOut struct {
 		Notification store.Notification `json:"notification"`
 		ReplyToInbox bool               `json:"reply_to_inbox"`
+		ReplyAgent   string             `json:"reply_agent"`
 	}
 	if err := json.Unmarshal([]byte(notifyText), &notifyOut); err != nil {
 		t.Fatal(err)
 	}
-	if !notifyOut.ReplyToInbox || notifyOut.Notification.Source != "muse" || notifyOut.Notification.ExternalMsgID == "" {
+	if !notifyOut.ReplyToInbox || notifyOut.Notification.Source != "checkin-linuxdo2" || notifyOut.ReplyAgent != "muse" || notifyOut.Notification.ExternalMsgID == "" {
 		t.Fatalf("notifyOut=%+v", notifyOut)
 	}
 

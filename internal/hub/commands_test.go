@@ -290,4 +290,24 @@ func TestWakeEmailTriggeredForDefaultAgentInboxOnly(t *testing.T) {
 	if err != nil || pending != 3 {
 		t.Fatalf("expected all muse messages persisted in inbox, pending=%d err=%v", pending, err)
 	}
+
+	failNext = false
+	h.cfg.MCP.WakeEmail.ReplyHint = ""
+	card, err := h.Notify(context.Background(), NotifyInput{
+		Source: "checkin-linuxdo2", Level: "info", Title: "linuxdo2 签到 2026-12-11", Body: "需要手动处理",
+		ReplyToInbox: true, InboxAgent: "muse",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{
+		Channel: "telegram", ChatID: "1", UserID: "ou_1", ReplyToMsgID: card.ExternalMsgID, Text: "手动签",
+	})
+	if len(sent) != 3 {
+		t.Fatalf("expected card reply to trigger wake email, sent=%+v", sent)
+	}
+	wantCardReply := "回复「linuxdo2 签到 2026-12-11」：\n手动签\n\n回复请通过飞书 NotifyHub 发给我。"
+	if sent[2].Text != wantCardReply || !strings.Contains(sent[2].Subject, "linuxdo2 签到 2026-12-11") {
+		t.Fatalf("unexpected card reply wake email: %+v", sent[2])
+	}
 }

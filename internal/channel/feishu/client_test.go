@@ -29,24 +29,37 @@ func TestCardJSONAndSplitHelpers(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &card); err != nil {
 		t.Fatal(err)
 	}
-	if !card.Config.WideScreenMode || len(card.Elements) != 2 || card.Elements[0].Tag != "markdown" || len(card.Elements[1].Actions) != 2 {
-		t.Fatalf("unexpected card: %+v", card)
+	if card.Schema != "2.0" || !card.Config.UpdateMulti || card.Config.WidthMode != "fill" {
+		t.Fatalf("unexpected card header/config: %+v", card)
 	}
-	if card.Elements[1].Actions[1].Type != "danger" || card.Elements[1].Actions[0].Value["data"] != "ask:a_1:0" {
-		t.Fatalf("unexpected actions: %+v", card.Elements[1].Actions)
+	if len(card.Body.Elements) != 2 || card.Body.Elements[0].Tag != "markdown" || card.Body.Elements[1].Tag != "column_set" || len(card.Body.Elements[1].Columns) != 2 {
+		t.Fatalf("unexpected card body: %+v", card.Body)
+	}
+	btn0 := card.Body.Elements[1].Columns[0].Elements[0]
+	btn1 := card.Body.Elements[1].Columns[1].Elements[0]
+	if btn1.Type != "danger" || len(btn0.Behaviors) != 1 || btn0.Behaviors[0].Type != "callback" || btn0.Behaviors[0].Value["data"] != "ask:a_1:0" {
+		t.Fatalf("unexpected buttons: %+v %+v", btn0, btn1)
 	}
 
-	emptyButtons, err := buildCardJSON("done", nil)
+	emptyButtons, err := buildCardJSON("### 标题\n\n| 列A | 列B |\n| :--- | :--- |\n| 1 | 2 |", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(emptyButtons, `"action"`) {
-		t.Fatalf("expected buttons removed: %s", emptyButtons)
+	if strings.Contains(emptyButtons, `"column_set"`) || !strings.Contains(emptyButtons, `"schema":"2.0"`) {
+		t.Fatalf("expected v2 markdown-only card: %s", emptyButtons)
 	}
 
 	parts := splitText("ab\ncd\nef", 4)
 	if strings.Join(parts, "") != "ab\ncd\nef" || len(parts) < 2 {
 		t.Fatalf("parts: %#v", parts)
+	}
+	fenced := "intro\n\n```go\nline1\nline2\nline3\nline4\n```\n"
+	fenceParts := splitText(fenced, 24)
+	if len(fenceParts) < 2 || !strings.HasSuffix(fenceParts[0], "\n```") || !strings.HasPrefix(fenceParts[1], "```go\n") {
+		t.Fatalf("expected balanced code fences across splits: %#v", fenceParts)
+	}
+	if got := normalizeMarkdownBlocks("ℹ️ [ag] 标题\n| A | B |\n| - | - |\n| 1 | 2 |"); !strings.Contains(got, "标题\n\n| A | B |\n| - | - |") {
+		t.Fatalf("expected blank line before table only: %q", got)
 	}
 	if got := truncateRunes("你好世界", 2); got != "你好" {
 		t.Fatalf("truncate=%q", got)
@@ -145,7 +158,7 @@ func TestSendEditReplyAndUploadDocument(t *testing.T) {
 			t.Fatalf("missing call %q in:\n%s", want, joined)
 		}
 	}
-	if strings.Contains(recordedPatch, `"action"`) || !strings.Contains(recordedPatch, "finished") {
+	if strings.Contains(recordedPatch, `"column_set"`) || !strings.Contains(recordedPatch, `"schema":"2.0"`) || !strings.Contains(recordedPatch, "finished") {
 		t.Fatalf("unexpected patched content: %s", recordedPatch)
 	}
 }

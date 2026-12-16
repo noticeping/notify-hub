@@ -1,14 +1,14 @@
 # 当前活跃任务：空闲待命
 
-- **目标与分支**：当前无进行中的需求切片；可信 Ask 审批溯源元数据、原子截止时间、重启超时恢复与本地回环 Inbox 接口补强已验收结案。
+- **目标与分支**：当前无进行中的需求切片；`/mcp` 安全加固（多客户端 SHA-256 鉴权、工具白名单与标准 4 布尔 `*Hint` `annotations`、Ask 持久化归属隔离与单卡视觉溯源、Inbox/唤醒邮件隔离、HTTP/严格 JSON 边界、限流与并发控制、白名单脱敏 DTO、`hash-token` CLI、飞书 `splitText` 死循环修复与 `ci-check.sh` 隐私扫描修复）已验收上线。
 - **环境安全边界**：所有开发与隔离实测使用独立临时目录与随机回环端口，严禁触碰宿主机其他生产服务，仅走官方原版 CLI 子进程入口，公开记录零凭据。
 
 ## 切片进度表
 
 | 切片 | 范围 | 负责人 | 状态 | 验证命令 |
 | :--- | :--- | :--- | :--- | :--- |
-| — | 待对齐新需求后再登记切片 | — | `IDLE` | `go test -race ./... && go vet ./... && npm run verify-notes` |
+| — | 待对齐新需求后再登记切片 | — | `IDLE` | `./scripts/ci-check.sh` |
 
 ## 当前检查点与资源处置
 
-- 全部真实 TCP 回环 `-race` 测试、`go vet` 与 `npm run verify-notes` 均已通过，临时测试目录与缓存已清理。
+- 全量 `./scripts/ci-check.sh`（文档卫生、隐私扫描、`verify-notes`、零 `else`、`go vet`、`go test -race ./...`、`amd64`/`arm64` 静态构建）与线上冒烟均已通过；临时构建文件已清理，历史二进制/配置/DB 备份保留于 `/var/backups/notify-hub-mcp-hardening-20261216`。

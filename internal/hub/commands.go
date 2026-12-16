@@ -167,7 +167,7 @@ func (h *Hub) HandleInbound(ctx context.Context, ev channel.InboundEvent) {
 		return
 	}
 	if link.Kind == "inbox" {
-		h.enqueueAndReplyInbox(ctx, ev, link.TargetID, text)
+		h.enqueueAndReplyInbox(ctx, ev, link.TargetID, text, true)
 		return
 	}
 	state := h.chatState(ev.ChatID)
@@ -510,7 +510,7 @@ func (h *Hub) handleCommand(ctx context.Context, ev channel.InboundEvent, text s
 			h.reply(ctx, ev.ChatID, "用法：/muse <给 Muse 的指令内容>（发 /inbox 可查看待拉取队列）")
 			return
 		}
-		h.enqueueAndReplyInbox(ctx, ev, "muse", arg)
+		h.enqueueAndReplyInbox(ctx, ev, "muse", arg, false)
 	case "inbox":
 		h.handleInboxCommand(ctx, ev, arg)
 	default:
@@ -563,10 +563,10 @@ func (h *Hub) handleInboxCommand(ctx context.Context, ev channel.InboundEvent, a
 		}
 		agent, body = target, strings.TrimSpace(rest)
 	}
-	h.enqueueAndReplyInbox(ctx, ev, agent, body)
+	h.enqueueAndReplyInbox(ctx, ev, agent, body, false)
 }
 
-func (h *Hub) enqueueAndReplyInbox(ctx context.Context, ev channel.InboundEvent, agent, text string) {
+func (h *Hub) enqueueAndReplyInbox(ctx context.Context, ev channel.InboundEvent, agent, text string, includeOrigTitle bool) {
 	msg, created, err := h.EnqueueInbox(agent, ev.Channel, ev.ChatID, actorName(ev), ev.UserID, text, ev.ReplyToMsgID, ev.MessageID)
 	if err != nil {
 		h.reply(ctx, ev.ChatID, "投递收件箱失败")
@@ -582,7 +582,7 @@ func (h *Hub) enqueueAndReplyInbox(ctx context.Context, ev channel.InboundEvent,
 	wakeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	content := msg.Text
-	if ev.ReplyToMsgID != "" {
+	if includeOrigTitle && ev.ReplyToMsgID != "" {
 		orig, origErr := h.store.FindNotificationByExternalMsgID(msg.Channel, ev.ReplyToMsgID)
 		if origErr == nil && strings.TrimSpace(orig.Title) != "" {
 			content = fmt.Sprintf("回复「%s」：\n%s", strings.TrimSpace(orig.Title), msg.Text)

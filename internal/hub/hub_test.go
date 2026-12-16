@@ -169,3 +169,80 @@ func TestSchedulePendingAsksAfterRestart(t *testing.T) {
 		t.Fatalf("unlimited=%+v err=%v", unlimited, err)
 	}
 }
+
+type spyChannel struct {
+	sent  []channel.OutboundMessage
+	edits []channel.OutboundMessage
+}
+
+func (*spyChannel) Name() string          { return "feishu" }
+func (*spyChannel) DefaultChatID() string { return "oc_test" }
+func (s *spyChannel) Send(_ context.Context, m channel.OutboundMessage) (string, error) {
+	s.sent = append(s.sent, m)
+	return "om_1", nil
+}
+func (s *spyChannel) Edit(_ context.Context, _, _ string, m channel.OutboundMessage) error {
+	s.edits = append(s.edits, m)
+	return nil
+}
+func (*spyChannel) SendDocument(context.Context, channel.Document) (string, error) { return "", nil }
+func (*spyChannel) AnswerCallback(context.Context, string, string) error           { return nil }
+func (*spyChannel) Start(context.Context, func(channel.InboundEvent)) error        { return nil }
+
+func TestAskDisplayPromptProvenanceOnSendAndEdit(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "prov.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	spy := &spyChannel{}
+	h := New(config.Config{}, db, spy)
+
+	localAsk, err := h.Ask(context.Background(), AskInput{Source: "task-gate", Prompt: "approve deploy?", Options: []string{"yes"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spy.sent[0].Text != "approve deploy?" {
+		t.Fatalf("local ask prompt changed: %q", spy.sent[0].Text)
+	}
+	if _, _, err := h.ResolveAsk(context.Background(), localAsk.ID, "yes", "", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(spy.edits[0].Text, "approve deploy?\n\n已处理：yes") {
+		t.Fatalf("local ask edit changed: %q", spy.edits[0].Text)
+	}
+
+	mcpAsk, err := h.Ask(context.Background(), AskInput{Source: "ext-ai", OwnerClientID: "ext-ai", MaxPending: 2, Prompt: "send report?", Options: []string{"ok"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spy.sent[1].Text != "❓ [mcp:ext-ai]\nsend report?" {
+		t.Fatalf("mcp ask send text=%q", spy.sent[1].Text)
+	}
+	if mcpAsk.Prompt != "send report?" {
+		t.Fatalf("stored mcp prompt mutated: %q", mcpAsk.Prompt)
+	}
+	if err := h.CancelAsk(context.Background(), mcpAsk.ID); err != nil {
+		t.Fatal(err)
+	}
+	if spy.edits[1].Text != "❓ [mcp:ext-ai]\nsend report?\n\n已取消" {
+		t.Fatalf("mcp ask edit text=%q", spy.edits[1].Text)
+	}
+
+	longMCPAsk, err := h.Ask(context.Background(), AskInput{Source: "ext-ai", OwnerClientID: "ext-ai", MaxPending: 2, Prompt: strings.Repeat("问", 3150)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullReply := strings.Repeat("答", 2000)
+	if _, _, err := h.ResolveAsk(context.Background(), longMCPAsk.ID, "", fullReply, "u1"); err != nil {
+		t.Fatal(err)
+	}
+	edited := spy.edits[2].Text
+	if len([]rune(edited)) > maxMCPAskResultRunes || !strings.HasPrefix(edited, "❓ [mcp:ext-ai]\n") || !strings.HasSuffix(edited, "…") {
+		t.Fatalf("edited runes=%d prefix=%v suffix=%v", len([]rune(edited)), strings.HasPrefix(edited, "❓ [mcp:ext-ai]\n"), strings.HasSuffix(edited, "…"))
+	}
+	stored, err := db.GetAsk(longMCPAsk.ID)
+	if err != nil || stored.ReplyText != fullReply {
+		t.Fatalf("stored reply truncated or missing: len=%d err=%v", len(stored.ReplyText), err)
+	}
+}

@@ -1,10 +1,17 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func shaHex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
 
 func writeConfig(t *testing.T, value string) string {
 	t.Helper()
@@ -123,24 +130,107 @@ func TestMCPConfigDefaultsEnvAndValidation(t *testing.T) {
 		t.Fatalf("unexpected mcp defaults: %+v", disabledCfg.MCP)
 	}
 	if _, err := Load(writeConfig(t, `{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"enabled":true}}`)); err == nil {
-		t.Fatal("expected error when mcp enabled without token")
+		t.Fatal("expected error when mcp enabled without clients")
 	}
-	t.Setenv("NOTIFY_HUB_MCP_TOKEN", "env-mcp-secret")
-	enabledCfg, err := Load(writeConfig(t, `{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"enabled":true,"default_agent":"custom"}}`))
+	if _, err := Load(writeConfig(t, `{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"enabled":false,"token":"legacy"}}`)); err == nil {
+		t.Fatal("expected error when legacy mcp.token is present")
+	}
+	if _, err := Load(writeConfig(t, `{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"enabled":false,"token":""}}`)); err == nil {
+		t.Fatal("expected error when empty legacy mcp.token key is present")
+	}
+	t.Run("reject_legacy_env", func(t *testing.T) {
+		t.Setenv("NOTIFY_HUB_MCP_TOKEN", "env-mcp-secret")
+		if _, err := Load(writeConfig(t, `{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db"}`)); err == nil {
+			t.Fatal("expected error when NOTIFY_HUB_MCP_TOKEN is set")
+		}
+	})
+
+	tokA := shaHex("client-a-secret-token-value")
+	tokB := shaHex("client-b-secret-token-value")
+	tokAPI := shaHex("tok")
+
+	enabledCfg, err := Load(writeConfig(t, `{
+		"listen":"127.0.0.1:8787",
+		"api_token":"tok",
+		"db_path":"./data.db",
+		"mcp":{
+			"enabled":true,
+			"default_agent":"custom",
+			"allowed_hosts":["Notify.Example.COM","2001:DB8::1"],
+			"allowed_origins":["HTTPS://Console.Example.COM:8443"],
+			"clients":[
+				{"id":"muse","token_sha256":"`+tokA+`","source":"muse","allow_source_sublabel":true,"agent":"muse","allow_reply":true,"allowed_tools":["notify_send","ask_create","ask_get","ask_cancel","inbox_pull","inbox_ack","hub_status"]},
+				{"id":"worker-1","token_sha256":"`+tokB+`","source":"worker-1","allowed_tools":["notify_send"],"rate_limit_per_min":60,"rate_limit_burst":20,"max_pending_asks":3}
+			]
+		}
+	}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !enabledCfg.MCP.Enabled || enabledCfg.MCP.Token != "env-mcp-secret" || enabledCfg.MCP.DefaultAgent != "custom" {
+	if !enabledCfg.MCP.Enabled || enabledCfg.MCP.DefaultAgent != "custom" || len(enabledCfg.MCP.Clients) != 2 {
 		t.Fatalf("unexpected enabled mcp config: %+v", enabledCfg.MCP)
+	}
+	if enabledCfg.MCP.AllowedHosts[0] != "notify.example.com" || enabledCfg.MCP.AllowedHosts[1] != "2001:db8::1" {
+		t.Fatalf("allowed_hosts=%v", enabledCfg.MCP.AllowedHosts)
+	}
+	if enabledCfg.MCP.AllowedOrigins[0] != "https://console.example.com:8443" {
+		t.Fatalf("allowed_origins=%v", enabledCfg.MCP.AllowedOrigins)
+	}
+	c0 := enabledCfg.MCP.Clients[0]
+	if c0.RateLimitPerMin != DefaultMCPRateLimitPerMin || c0.RateLimitBurst != DefaultMCPRateLimitBurst || c0.MaxPendingAsks != DefaultMCPMaxPendingAsks {
+		t.Fatalf("unexpected default quotas: %+v", c0)
 	}
 	if enabledCfg.MCP.WakeEmail.APIBaseURL != "https://api.resend.com" {
 		t.Fatalf("unexpected wake_email default base url: %+v", enabledCfg.MCP.WakeEmail)
 	}
+	if !IsReservedMCPName("Task-Gate") || !IsReservedMCPName("AGY_123") || IsReservedMCPName("muse") {
+		t.Fatal("unexpected IsReservedMCPName result")
+	}
+
+	badMCPPath := writeConfig(t, `{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"rate_limit_per_min":"bad-type"}]}}`)
+	if listen, token, err := LoadClientConfig(badMCPPath); err != nil || listen != "127.0.0.1:8787" || token != "tok" {
+		t.Fatalf("LoadClientConfig should ignore unrelated MCP decode errors: listen=%q token=%q err=%v", listen, token, err)
+	}
+	if _, err := Load(badMCPPath); err == nil {
+		t.Fatal("Load should reject invalid MCP field type")
+	}
+
 	for _, invalid := range []string{
 		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"wake_email":{"enabled":true,"from":"a@b.de","to":"c@muse.ai"}}}`,
 		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"wake_email":{"enabled":true,"api_key":"re_1","from":"bad","to":"c@muse.ai"}}}`,
 		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"wake_email":{"provider":"invalid"}}}`,
 		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"wake_email":{"enabled":true,"provider":"cloudflare_temp_email","api_key":"jwt_1","to":"c@muse.ai"}}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"allowed_hosts":["*.example.com"]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"allowed_hosts":["example.com:443"]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"allowed_hosts":["example.com."]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"allowed_hosts":["a.example.com","A.example.com"]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"allowed_origins":["null"]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"allowed_origins":["https://example.com/"]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"allowed_origins":["https://example.com/path"]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"allowed_origins":["ftp://example.com"]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"allowed_origins":["https://example.com:0443"]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"allowed_origins":["https://a.example.com","HTTPS://A.EXAMPLE.COM"]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"task-gate","token_sha256":"` + tokA + `","source":"c1","allowed_tools":["hub_status"]}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"agy_1","token_sha256":"` + tokA + `","source":"c1","allowed_tools":["hub_status"]}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"Bad","token_sha256":"` + tokA + `","source":"c1","allowed_tools":["hub_status"]}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"not-hex","source":"c1","allowed_tools":["hub_status"]}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokAPI + `","source":"c1","allowed_tools":["hub_status"]}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokA + `","source":"task-gate","allowed_tools":["hub_status"]}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokA + `","source":"c1","agent":"agy_abc","allowed_tools":["hub_status"]}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokA + `","source":"c1","allow_reply":true,"allowed_tools":["notify_send"]}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokA + `","source":"c1","allowed_tools":[]}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokA + `","source":"c1","allowed_tools":["nope"]}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokA + `","source":"c1","allowed_tools":["hub_status","hub_status"]}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokA + `","source":"c1","allowed_tools":["inbox_pull"]}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokA + `","source":"c1","allowed_tools":["inbox_ack"]}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokA + `","source":"c1","allowed_tools":["hub_status"],"rate_limit_per_min":-1}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokA + `","source":"c1","allowed_tools":["hub_status"],"rate_limit_per_min":601}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokA + `","source":"c1","allowed_tools":["hub_status"],"rate_limit_burst":101}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokA + `","source":"c1","allowed_tools":["hub_status"],"max_pending_asks":51}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokA + `","source":"s1","allowed_tools":["hub_status"]},{"id":"c1","token_sha256":"` + tokB + `","source":"s2","allowed_tools":["hub_status"]}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokA + `","source":"s1","allowed_tools":["hub_status"]},{"id":"c2","token_sha256":"` + tokA + `","source":"s2","allowed_tools":["hub_status"]}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokA + `","source":"s1","allowed_tools":["hub_status"]},{"id":"c2","token_sha256":"` + tokB + `","source":"s1","allowed_tools":["hub_status"]}]}}`,
+		`{"listen":"127.0.0.1:8787","api_token":"tok","db_path":"./data.db","mcp":{"clients":[{"id":"c1","token_sha256":"` + tokA + `","source":"s1","agent":"a1","allowed_tools":["hub_status"]},{"id":"c2","token_sha256":"` + tokB + `","source":"s2","agent":"a1","allowed_tools":["hub_status"]}]}}`,
 	} {
 		if _, err := Load(writeConfig(t, invalid)); err == nil {
 			t.Fatalf("Load(%s) unexpectedly succeeded", invalid)

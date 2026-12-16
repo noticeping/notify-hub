@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"notify-hub/internal/api"
 	"notify-hub/internal/channel"
@@ -34,7 +36,7 @@ func run(args []string) int { return runWithStdin(args, os.Stdin) }
 
 func runWithStdin(args []string, stdin io.Reader) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: notify-hub <serve|send|ask|status>")
+		fmt.Fprintln(os.Stderr, "usage: notify-hub <serve|send|ask|status|hash-token>")
 		return 1
 	}
 	switch args[0] {
@@ -46,6 +48,8 @@ func runWithStdin(args []string, stdin io.Reader) int {
 		return ask(args[1:], stdin)
 	case "status":
 		return status(args[1:])
+	case "hash-token":
+		return hashToken(args[1:], stdin)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", args[0])
 		return 1
@@ -111,7 +115,13 @@ func serve(args []string) int {
 			go func() { defer inbound.Done(); core.HandleInbound(ctx, ev) }()
 		})
 	}()
-	server := &http.Server{Handler: buildHTTPHandler(core, cfg), ReadHeaderTimeout: 5 * time.Second}
+	handler, err := buildHTTPHandler(core, cfg)
+	if err != nil {
+		listener.Close()
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(listener) }()
 	select {
@@ -132,15 +142,19 @@ func serve(args []string) int {
 	}
 }
 
-func buildHTTPHandler(core *hub.Hub, cfg config.Config) http.Handler {
+func buildHTTPHandler(core *hub.Hub, cfg config.Config) (http.Handler, error) {
 	apiHandler := api.NewServer(core, cfg.APIToken)
 	if !cfg.MCP.Enabled {
-		return apiHandler
+		return apiHandler, nil
+	}
+	mcpHandler, err := mcp.NewServer(core, cfg.MCP)
+	if err != nil {
+		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", mcp.NewServer(core, cfg.MCP.Token))
+	mux.Handle("/mcp", mcpHandler)
 	mux.Handle("/", apiHandler)
-	return mux
+	return mux, nil
 }
 
 type clientFlags struct {
@@ -346,4 +360,42 @@ func request(method, endpoint, token string, payload []byte) (*http.Response, er
 		req.Header.Set("Content-Type", "application/json")
 	}
 	return http.DefaultClient.Do(req)
+}
+
+func hashToken(args []string, stdin io.Reader) int {
+	if len(args) != 0 {
+		fmt.Fprintln(os.Stderr, "usage: notify-hub hash-token")
+		return 1
+	}
+	const maxTokenBytes = 4096
+	raw, err := io.ReadAll(io.LimitReader(stdin, maxTokenBytes+1))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "read token failed")
+		return 1
+	}
+	if len(raw) > maxTokenBytes {
+		fmt.Fprintf(os.Stderr, "token exceeds maximum length of %d bytes\n", maxTokenBytes)
+		return 1
+	}
+	token := trimSingleLineEnding(string(raw))
+	if len(token) < 16 {
+		fmt.Fprintln(os.Stderr, "token must be at least 16 bytes")
+		return 1
+	}
+	for _, r := range token {
+		if unicode.IsSpace(r) || r < 0x20 || r == 0x7f {
+			fmt.Fprintln(os.Stderr, "token must not contain whitespace or control characters")
+			return 1
+		}
+	}
+	sum := sha256.Sum256([]byte(token))
+	fmt.Printf("%x\n", sum)
+	return 0
+}
+
+func trimSingleLineEnding(s string) string {
+	if trimmed, ok := strings.CutSuffix(s, "\r\n"); ok {
+		return trimmed
+	}
+	return strings.TrimSuffix(s, "\n")
 }

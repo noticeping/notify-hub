@@ -1,13 +1,13 @@
 # Notify Hub 架构说明
 
-`notify-hub` 是单 Go 二进制的通用双向消息通知与人机协同网关，包含守护进程（`serve`）与轻量化 CLI 客户端（`send` / `ask` / `status`）。
+`notify-hub` 是单 Go 二进制的通用双向消息通知与人机协同网关，包含守护进程（`serve`）与轻量化 CLI 客户端（`send` / `ask` / `status` / `hash-token`）。
 
 ## 模块边界
 
 | 目录 | 职责 |
 | :--- | :--- |
-| `cmd/notify-hub` | CLI 入口（`serve` / `send` / `ask` / `status`）、信号优雅退出、守护进程组装 |
-| `internal/config` | JSON 配置加载、环境变量覆盖与系统入口一次性边界校验 |
+| `cmd/notify-hub` | CLI 入口（`serve` / `send` / `ask` / `status` / `hash-token`）、信号优雅退出、守护进程组装 |
+| `internal/config` | JSON 配置加载、环境变量覆盖与系统入口一次性边界校验（`LoadClientConfig` 仅解码 `listen` 与 `api_token`） |
 | `internal/store` | 纯 Go SQLite（`modernc.org/sqlite`，WAL 模式，单写连接）及 7 张表持久化 |
 | `internal/channel` | 通道抽象接口 `Channel` 与本地回退 `NoopChannel` |
 | `internal/channel/telegram` | 纯 `net/http` Telegram Bot 长轮询、白名单过滤、轻量 Markdown → HTML、分段与附件上传 |
@@ -16,13 +16,13 @@
 | `internal/runner/codex` | 本机官方原版 `codex` CLI 子进程封装（`exec --json` / `exec ... resume --json`、进程组控制） |
 | `internal/hub` | 核心编排：通知下发、Ask 挂起与原子唤醒/短等、指令路由、外部 Agent 收件箱、会话与写并发互斥、流式进度节流 |
 | `internal/api` | Loopback HTTP JSON API（`net/http` `ServeMux` + 严格 `Bearer` Token 鉴权） |
-| `internal/mcp` | 可选 Remote MCP（Streamable HTTP JSON-RPC 2.0）服务端，独立 `Bearer` Token 鉴权，向云端 Agent 暴露通知/Ask/收件箱 7 个工具 |
+| `internal/mcp` | 可选 Remote MCP（Streamable HTTP JSON-RPC 2.0）服务端，多客户端 SHA-256 鉴权、归属隔离、工具白名单、标准 4 布尔 `annotations` 与白名单脱敏 DTO |
 | `internal/mailer` | 可选 HTTPS 邮件唤醒客户端（支持 `resend` `POST /emails` 与 `cloudflare_temp_email` `POST /api/send_mail`），绕过 VPS 出站 SMTP 封禁并实时触发云端 Agent |
 
 ## SQLite 数据模型（7 张表）
 
 1. **`notifications`**：单向通知记录与投递状态（`pending` / `sent` / `failed`）。
-2. **`asks`**：阻塞式决策记录（短 ID `a_<10hex>`），通过 `WHERE id=? AND status='pending'` 原子流转到唯一终态（`answered` / `timeout` / `canceled` / `failed`）。用户应答与截止时间在同一条 SQL 中判定，正超时时间要求 `answered_at < created_at + timeout_sec`。启动时清理已过期决策，并按剩余时间恢复其余有期限的计时器。
+2. **`asks`**：阻塞式决策记录（短 ID `a_<10hex>`，含 `owner_client_id` 归属列及 `idx_asks_owner_status` 索引，本地 API 与历史记录为空串），通过 `WHERE id=? AND status='pending'` 原子流转到唯一终态（`answered` / `timeout` / `canceled` / `failed`），并支持按归属的单语句原子待决上限插入。用户应答与截止时间在同一条 SQL 中判定，正超时时间要求 `answered_at < created_at + timeout_sec`。启动时清理已过期决策，并按剩余时间恢复其余有期限的计时器。
 3. **`sessions`**：Agent 会话索引（短 ID `s_<10hex>`，`agent`、`external_id`、`project`、`workdir`、`title`、`last_active_at`）。
 4. **`runs`**：单次任务执行记录（`running` / `succeeded` / `failed` / `canceled`）；启动时通过 `RecoverInterrupted` 清理上次异常中断遗留。
 5. **`chat_state`**：按 `chat_id` 持久化当前默认项目、活跃会话、默认沙箱模式及聊天级参数覆盖（`profile`、`model`、`effort`、`fast_mode`），启动自动兼容旧库加列，重启不丢上下文。
@@ -62,14 +62,14 @@
 
 ## Remote MCP（Streamable HTTP）外部 Agent 双向桥接
 
-- **隔离挂载与安全边界**：`notify-hub` 进程继续强制仅监听本机回环地址（`127.0.0.1` / `localhost` / `::1`）；当 `mcp.enabled: true` 时在根多路复用器额外挂载 `POST/DELETE /mcp`（由 `internal/mcp` 提供），使用独立 `mcp.token` 鉴权（与本地 `api_token` 严格隔离，互不可用）。公网接入由外部 HTTPS 反代**仅暴露 `/mcp`**，绝不反代 `/api/v1/*`。
-- **Streamable HTTP 协议**：零新增第三方依赖实现 JSON-RPC 2.0：`POST /mcp` 支持 `initialize`（协商版本并返回 `Mcp-Session-Id`）、`notifications/initialized`（返回 `202 Accepted`）、`ping`、`tools/list`、`tools/call`；`GET /mcp` 显式返回 `405 Method Not Allowed` 与 `Allow: POST, DELETE`；`DELETE /mcp` 返回 `204 No Content`。
-- **7 个工具与防超时设计**：
-  - `notify_send`：发送通知卡片到当前通道，默认 `allow_reply: true`（在 `message_links` 建立 `inbox` 引用回复路由，回复目标 `reply_agent` 默认固定为 `default_agent` 而与卡片显示标签 `source` 解耦）。
-  - `ask_create` / `ask_get` / `ask_cancel`：`ask_create` 强制异步（`wait=false`）立刻返回 `ask_id` 规避云端工具调用超时；`ask_get` 支持 `wait_sec`（0–25 秒上限）短长轮询，通过 `Hub.WaitAsk` 在用户点击飞书/Telegram 按钮时即时唤醒。
-  - `inbox_pull` / `inbox_ack`：按先进先出顺序拉取并确认用户在飞书/Telegram 通过 `/muse`、`/inbox` 或引用回复投入的指令。
-  - `hub_status`：仅返回通道名、默认 Agent、待决 Ask 数与收件箱待拉取数，不暴露本机项目绝对路径或 Codex 会话目录。
-- **可选邮件实时唤醒（`mcp.wake_email`）**：当启用 `mcp.wake_email` 时，用户在飞书/Telegram 通过 `/muse` 或引用回复默认 Agent 通知卡片入箱后，网关在持久化 `inbox_messages` 的同时通过 `internal/mailer`（支持 `provider: "resend"` 与 `provider: "cloudflare_temp_email"` 两种 HTTPS 通道，均走 443 端口规避 VPS 出站 SMTP 465/587 封禁）向 Agent 的已验证接收邮箱（如 `<handle>@muse.ai`）发送唤醒邮件（引用回复卡片时自动附带原卡片标题），实现事件驱动秒级唤醒；若发信临时失败，消息仍安全保留在 SQLite 收件箱中供定时拉取兜底。
+- **隔离挂载与安全边界**：`notify-hub` 进程继续强制仅监听本机回环地址（`127.0.0.1` / `localhost` / `::1`）；当 `mcp.enabled: true` 时在根多路复用器额外挂载 `POST/DELETE /mcp`（由 `internal/mcp` 提供），使用 `mcp.clients` 多客户端 64 位小写 SHA-256 摘要做全表常数时间 `Bearer` 鉴权（禁止与 `api_token` 复用；旧 `mcp.token` 与 `NOTIFY_HUB_MCP_TOKEN` 已移除并启动 fail-fast）。入口依次执行安全响应头（`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`）、`Host`（回环 + `allowed_hosts`）、`Origin`（默认全拒，仅精确匹配 `allowed_origins`）、单 `Authorization` 头、HTTP 方法（`POST`/`DELETE`，其余 `405`）、`MCP-Protocol-Version`（显式携带且不支持返回 `400`）与 `Content-Type: application/json`（`415`）校验。公网接入由外部 HTTPS 反代**仅暴露 `/mcp`**，绝不反代 `/api/v1/*`。
+- **Streamable HTTP 与严格 JSON 协议**：零新增第三方依赖实现 JSON-RPC 2.0（`serverInfo.version: "1.4.0"`，不输出 `io.taskgate/profile`）；请求体上限 `128 KiB`，校验 UTF-8、单 JSON 值（尾随 `io.EOF`）、深度 `<= 16` 与全层级无重复键（含反转义后）；`rpcRequest`、`tools/call` 与各工具 `arguments` 采用精确大小写白名单并拒绝显式 `null`，请求 `id` 仅限字符串或整数；省略 `id` 的 notification 直接返回 `202 Accepted` 且不执行任何工具；`initialize` 始终签发全新 `mcp_<32hex>`（忽略且不回显客户端传入值），后续无状态响应不回显 `Mcp-Session-Id`。
+- **7 个工具、白名单与隔离边界**（`tools/list` 按 `allowed_tools` 过滤，每工具显式输出 `readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint` 四布尔注解，未授权与不存在工具统一返回 `-32602` `"unknown tool"`；响应经显式白名单 DTO 剔除内部 `chat_id`/`sender`/`sender_id`/`actor_id`/`replied_by`/`external_msg_id`/`reply_to_msg_id`/`session_id`/`error` 及非 `answered` 状态的 `reply_text`；日志仅记 `client`/`tool`/错误分类 `kind`；写工具受每客户端令牌桶 `429` + `Retry-After` 限制）：
+  - `notify_send`：发送单卡通知（标题 `<= 200`、正文 `<= 3500`、拼接后总长 `<= 3800` runes）；`source` 锁定为客户端绑定值（仅开启 `allow_source_sublabel` 时允许非保留子标签并归一为 `<source>/<label>`）；`allow_reply` 默认遵循客户端策略且 `reply_agent` 锁定为客户端绑定 `agent`；若已发信但建链失败返回明确提示（本地 `/api/v1/notifications` 对已发信建链失败保持 `201` 避免调用方重复投递）。
+  - `ask_create` / `ask_get` / `ask_cancel`：`ask_create` 强制异步（`wait=false`）并写入持久化 `owner_client_id` 与原子 `max_pending_asks`，首次发卡与终态编辑统一前置 `❓ [mcp:<source>]\n`（含头 `<= 3200` runes 保证单卡与按钮同卡，终态编辑展示回复超出 `3800` runes 时仅截断展示并保留 DB 原文）；`ask_get` 与 `ask_cancel` 仅允许访问本人归属 Ask（其余统一 `"ask not found"`），`ask_get` 并发等待上限 `4` 槽；`ask_cancel`（`destructiveHint: true`）仅返回 `id`/`status`/`answered_at`，不回传答案正文。
+  - `inbox_pull` / `inbox_ack`：按先进先出顺序拉取并确认绑定 `agent` 收件箱消息（`agent` 锁定为客户端绑定值，`inbox_ack` 单次 `1..50` 条）。
+  - `hub_status`：仅返回 `channel`、`client_id`、`source`、`agent`（可选）及当前客户端自己的 `pending_asks` / `pending_inbox`，不暴露全局 `default_agent`、`total_pending_inbox` 或本机项目路径。
+- **可选邮件实时唤醒（`mcp.wake_email`）**：当启用 `mcp.wake_email` 时，用户在飞书/Telegram 通过 `/muse` 或引用回复默认 Agent 通知卡片入箱后，网关在持久化 `inbox_messages` 的同时通过 `internal/mailer`（支持 `provider: "resend"` 与 `provider: "cloudflare_temp_email"` 两种 HTTPS 通道，均走 443 端口规避 VPS 出站 SMTP 465/587 封禁）向 Agent 的已验证接收邮箱（如 `<handle>@muse.ai`）发送唤醒邮件（**仅**在引用回复匹配 `kind=inbox` 链接时附带原卡片标题；`/muse` 与 `/inbox` 显式命令保持用户原话，防止跨来源附带他人卡片标题）；若发信临时失败，消息仍安全保留在 SQLite 收件箱中供定时拉取兜底。
 
 ## Codex 集成与未来统一 ACP 扩展契约
 

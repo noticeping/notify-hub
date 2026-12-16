@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -86,12 +89,25 @@ func TestBuildHTTPHandlerIsolatesMCPAndAPITokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { database.Close() })
+	sum := sha256.Sum256([]byte("remote-mcp-token-value"))
 	cfg := config.Config{
 		APIToken: "local-api-token",
-		MCP:      config.MCPConfig{Enabled: true, Token: "remote-mcp-token", DefaultAgent: "muse"},
+		MCP: config.MCPConfig{
+			Enabled:      true,
+			DefaultAgent: "muse",
+			Clients: []config.MCPClientConfig{{
+				ID:           "muse",
+				TokenSHA256:  hex.EncodeToString(sum[:]),
+				Source:       "muse",
+				AllowedTools: []string{"hub_status"},
+			}},
+		},
 	}
 	core := hub.New(cfg, database, &channel.NoopChannel{})
-	handler := buildHTTPHandler(core, cfg)
+	handler, err := buildHTTPHandler(core, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -116,7 +132,7 @@ func TestBuildHTTPHandlerIsolatesMCPAndAPITokens(t *testing.T) {
 
 	// Remote MCP token must NOT access /api/v1/status
 	req, _ = http.NewRequest(http.MethodGet, base+"/api/v1/status", nil)
-	req.Header.Set("Authorization", "Bearer remote-mcp-token")
+	req.Header.Set("Authorization", "Bearer remote-mcp-token-value")
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +144,8 @@ func TestBuildHTTPHandlerIsolatesMCPAndAPITokens(t *testing.T) {
 
 	// Remote MCP token works on /mcp
 	req, _ = http.NewRequest(http.MethodPost, base+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
-	req.Header.Set("Authorization", "Bearer remote-mcp-token")
+	req.Header.Set("Authorization", "Bearer remote-mcp-token-value")
+	req.Header.Set("Content-Type", "application/json")
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -136,5 +153,55 @@ func TestBuildHTTPHandlerIsolatesMCPAndAPITokens(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("mcp token on /mcp status=%d, want 200", resp.StatusCode)
+	}
+}
+
+func TestHashTokenCommand(t *testing.T) {
+	runCapture := func(args []string, input string) (int, string) {
+		t.Helper()
+		orig := os.Stdout
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout = w
+		code := runWithStdin(args, strings.NewReader(input))
+		w.Close()
+		os.Stdout = orig
+		buf := make([]byte, 256)
+		n, _ := r.Read(buf)
+		r.Close()
+		return code, string(buf[:n])
+	}
+
+	tok := "0123456789abcdef-valid"
+	want := sha256.Sum256([]byte(tok))
+	wantHex := hex.EncodeToString(want[:]) + "\n"
+	for _, input := range []string{tok, tok + "\n", tok + "\r\n"} {
+		code, out := runCapture([]string{"hash-token"}, input)
+		if code != 0 || out != wantHex {
+			t.Fatalf("input=%q code=%d out=%q want=%q", input, code, out, wantHex)
+		}
+	}
+	exactMax := strings.Repeat("a", 4096)
+	if code, _ := runCapture([]string{"hash-token"}, exactMax); code != 0 {
+		t.Fatalf("exact 4096 bytes failed with code=%d", code)
+	}
+	for _, bad := range []string{
+		"",
+		"short-token",
+		"has space inside token",
+		"has\ttab\tinside\ttoken",
+		"has\nnewline-inside-token",
+		strings.Repeat("a", 4097),
+		"bare-carriage-return-token\r",
+		"double-trailing-newline-token\n\n",
+	} {
+		if code, _ := runCapture([]string{"hash-token"}, bad); code == 0 {
+			t.Fatalf("expected failure for input len=%d", len(bad))
+		}
+	}
+	if code, _ := runCapture([]string{"hash-token", "extra-arg"}, tok); code == 0 {
+		t.Fatal("expected failure with extra arg")
 	}
 }

@@ -31,8 +31,10 @@
   },
   "mcp": {
     "enabled": false,
-    "token": "REPLACE_WITH_MCP_BEARER_TOKEN",
     "default_agent": "muse",
+    "allowed_hosts": [],
+    "allowed_origins": [],
+    "clients": [],
     "wake_email": {
       "enabled": false,
       "provider": "resend",

@@ -89,7 +89,7 @@ func (s *Server) createNotification(w http.ResponseWriter, r *http.Request) {
 		Source: req.Source, Level: req.Level, Title: req.Title, Body: req.Body, SessionID: req.SessionID,
 		ReplyToInbox: req.ReplyToInbox, InboxAgent: req.InboxAgent,
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, hub.ErrReplyLinkFailed) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadGateway)
 		json.NewEncoder(w).Encode(n)

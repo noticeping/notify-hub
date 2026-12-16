@@ -15,7 +15,10 @@ type Store struct {
 	db *sql.DB
 }
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound     = errors.New("not found")
+	ErrPendingLimit = errors.New("pending limit reached")
+)
 
 type Notification struct {
 	ID            string `json:"id"`
@@ -49,6 +52,7 @@ type Ask struct {
 	ResponseKind  string   `json:"response_kind"`
 	ChoiceIndex   int      `json:"choice_index"`
 	ActorID       string   `json:"actor_id"`
+	OwnerClientID string   `json:"-"`
 }
 
 type Session struct {
@@ -200,7 +204,7 @@ CREATE INDEX IF NOT EXISTS idx_inbox_agent_status ON inbox_messages(agent, statu
 	}
 	for table, definitions := range map[string][]string{
 		"chat_state":     {"profile TEXT NOT NULL DEFAULT ''", "model TEXT NOT NULL DEFAULT ''", "effort TEXT NOT NULL DEFAULT ''", "fast_mode TEXT NOT NULL DEFAULT ''"},
-		"asks":           {"chat_id TEXT NOT NULL DEFAULT ''", "response_kind TEXT NOT NULL DEFAULT ''", "choice_index INTEGER NOT NULL DEFAULT -1", "actor_id TEXT NOT NULL DEFAULT ''"},
+		"asks":           {"chat_id TEXT NOT NULL DEFAULT ''", "response_kind TEXT NOT NULL DEFAULT ''", "choice_index INTEGER NOT NULL DEFAULT -1", "actor_id TEXT NOT NULL DEFAULT ''", "owner_client_id TEXT NOT NULL DEFAULT ''"},
 		"inbox_messages": {"sender_id TEXT NOT NULL DEFAULT ''", "external_msg_id TEXT NOT NULL DEFAULT ''"},
 	} {
 		columns, err := tableColumns(tx, table)
@@ -229,7 +233,8 @@ CREATE INDEX IF NOT EXISTS idx_inbox_agent_status ON inbox_messages(agent, statu
 			return nil, err
 		}
 	}
-	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_inbox_dedup ON inbox_messages(channel, chat_id, external_msg_id)`); err != nil {
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_inbox_dedup ON inbox_messages(channel, chat_id, external_msg_id);
+CREATE INDEX IF NOT EXISTS idx_asks_owner_status ON asks(owner_client_id, status);`); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -279,17 +284,46 @@ func (s *Store) FindNotificationByExternalMsgID(channel, externalMsgID string) (
 }
 
 const askColumns = `id, source, prompt, options_json, timeout_sec, channel, external_msg_id, status,
- reply_choice, reply_text, replied_by, created_at, answered_at, chat_id, response_kind, choice_index, actor_id`
+ reply_choice, reply_text, replied_by, created_at, answered_at, chat_id, response_kind, choice_index, actor_id, owner_client_id`
 
 func (s *Store) CreateAsk(a Ask) error {
+	_, err := s.insertAsk(a, 0)
+	return err
+}
+
+func (s *Store) CreateAskIfUnderLimit(a Ask, maxPending int) error {
+	inserted, err := s.insertAsk(a, maxPending)
+	if err != nil {
+		return err
+	}
+	if !inserted {
+		return ErrPendingLimit
+	}
+	return nil
+}
+
+func (s *Store) insertAsk(a Ask, maxPending int) (bool, error) {
 	if a.ResponseKind != "button" {
 		a.ChoiceIndex = -1
 	}
 	options, _ := json.Marshal(a.Options)
-	_, err := s.db.Exec(`INSERT INTO asks (`+askColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	result, err := s.db.Exec(`INSERT INTO asks (`+askColumns+`)
+ SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+ WHERE ? <= 0 OR (SELECT COUNT(*) FROM asks WHERE owner_client_id=? AND status='pending') < ?`,
 		a.ID, a.Source, a.Prompt, string(options), a.TimeoutSec, a.Channel, a.ExternalMsgID, a.Status,
-		a.ReplyChoice, a.ReplyText, a.RepliedBy, a.CreatedAt, a.AnsweredAt, a.ChatID, a.ResponseKind, a.ChoiceIndex, a.ActorID)
-	return err
+		a.ReplyChoice, a.ReplyText, a.RepliedBy, a.CreatedAt, a.AnsweredAt, a.ChatID, a.ResponseKind, a.ChoiceIndex, a.ActorID, a.OwnerClientID,
+		maxPending, a.OwnerClientID, maxPending)
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count == 1, err
+}
+
+func (s *Store) CountPendingAsksByOwner(ownerClientID string) (int, error) {
+	var count int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM asks WHERE owner_client_id=? AND status='pending'`, ownerClientID).Scan(&count)
+	return count, err
 }
 
 func (s *Store) SetAskMessage(id, externalMsgID string) error {
@@ -332,7 +366,7 @@ func (s *Store) GetAsk(id string) (Ask, error) {
 	err := s.db.QueryRow(`SELECT `+askColumns+` FROM asks WHERE id=?`, id).Scan(
 		&a.ID, &a.Source, &a.Prompt, &options, &a.TimeoutSec, &a.Channel, &a.ExternalMsgID,
 		&a.Status, &a.ReplyChoice, &a.ReplyText, &a.RepliedBy, &a.CreatedAt, &a.AnsweredAt,
-		&a.ChatID, &a.ResponseKind, &a.ChoiceIndex, &a.ActorID)
+		&a.ChatID, &a.ResponseKind, &a.ChoiceIndex, &a.ActorID, &a.OwnerClientID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Ask{}, ErrNotFound
 	}
@@ -357,7 +391,7 @@ func (s *Store) ListPendingAsks() ([]Ask, error) {
 		var options string
 		if err := rows.Scan(&a.ID, &a.Source, &a.Prompt, &options, &a.TimeoutSec, &a.Channel, &a.ExternalMsgID,
 			&a.Status, &a.ReplyChoice, &a.ReplyText, &a.RepliedBy, &a.CreatedAt, &a.AnsweredAt,
-			&a.ChatID, &a.ResponseKind, &a.ChoiceIndex, &a.ActorID); err != nil {
+			&a.ChatID, &a.ResponseKind, &a.ChoiceIndex, &a.ActorID, &a.OwnerClientID); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(options), &a.Options); err != nil {

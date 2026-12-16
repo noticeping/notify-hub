@@ -4,17 +4,20 @@ import (
 	"context"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"notify-hub/internal/channel"
 	"notify-hub/internal/store"
 )
 
 type AskInput struct {
-	Source  string
-	Prompt  string
-	Options []string
-	Timeout time.Duration
-	Wait    bool
+	Source        string
+	Prompt        string
+	Options       []string
+	Timeout       time.Duration
+	Wait          bool
+	OwnerClientID string
+	MaxPending    int
 }
 
 func (h *Hub) Ask(ctx context.Context, input AskInput) (store.Ask, error) {
@@ -29,8 +32,9 @@ func (h *Hub) Ask(ctx context.Context, input AskInput) (store.Ask, error) {
 	a := store.Ask{
 		ID: id, ChatID: h.ch.DefaultChatID(), ChoiceIndex: -1, Source: input.Source, Prompt: input.Prompt, Options: input.Options,
 		TimeoutSec: int64(timeout.Seconds()), Channel: h.ch.Name(), Status: "pending", CreatedAt: time.Now().Unix(),
+		OwnerClientID: input.OwnerClientID,
 	}
-	if err := h.store.CreateAsk(a); err != nil {
+	if err := saveAsk(h.store, a, input.MaxPending); err != nil {
 		return store.Ask{}, err
 	}
 	var resCh chan store.Ask
@@ -42,7 +46,7 @@ func (h *Hub) Ask(ctx context.Context, input AskInput) (store.Ask, error) {
 	for i, option := range a.Options {
 		buttons = append(buttons, []channel.Button{{Text: option, Data: fmt.Sprintf("ask:%s:%d", a.ID, i)}})
 	}
-	msgID, err := h.ch.Send(ctx, channel.OutboundMessage{ChatID: a.ChatID, Text: a.Prompt, Buttons: buttons})
+	msgID, err := h.ch.Send(ctx, channel.OutboundMessage{ChatID: a.ChatID, Text: AskDisplayPrompt(a.OwnerClientID, a.Source, a.Prompt), Buttons: buttons})
 	if err == nil {
 		a.ExternalMsgID = msgID
 		err = h.store.SetAskMessage(a.ID, msgID)
@@ -199,10 +203,50 @@ func (h *Hub) notifyWaiter(a store.Ask) {
 	}
 }
 
-func askResultText(a store.Ask, marker string) string {
-	text := a.Prompt + "\n\n" + marker
-	if a.ReplyText != "" {
-		text += "\n" + a.ReplyText
+func saveAsk(s *store.Store, a store.Ask, maxPending int) error {
+	if a.OwnerClientID != "" && maxPending > 0 {
+		return s.CreateAskIfUnderLimit(a, maxPending)
 	}
-	return text
+	return s.CreateAsk(a)
+}
+
+func AskDisplayPrompt(ownerClientID, source, prompt string) string {
+	if ownerClientID == "" {
+		return prompt
+	}
+	return "❓ [mcp:" + source + "]\n" + prompt
+}
+
+const maxMCPAskResultRunes = 3800
+
+func askResultText(a store.Ask, marker string) string {
+	base := AskDisplayPrompt(a.OwnerClientID, a.Source, a.Prompt) + "\n\n" + marker
+	if a.ReplyText == "" {
+		return base
+	}
+	if a.OwnerClientID == "" {
+		return base + "\n" + a.ReplyText
+	}
+	remaining := maxMCPAskResultRunes - utf8.RuneCountInString(base) - 1
+	if remaining <= 0 {
+		return base
+	}
+	if utf8.RuneCountInString(a.ReplyText) <= remaining {
+		return base + "\n" + a.ReplyText
+	}
+	if remaining == 1 {
+		return base + "\n…"
+	}
+	return base + "\n" + truncateAskRunes(a.ReplyText, remaining-1) + "…"
+}
+
+func truncateAskRunes(s string, limit int) string {
+	count := 0
+	for i := range s {
+		if count == limit {
+			return s[:i]
+		}
+		count++
+	}
+	return s
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"sort"
 	"sync"
 	"time"
@@ -13,6 +14,8 @@ import (
 	"notify-hub/internal/runner"
 	"notify-hub/internal/store"
 )
+
+var ErrReplyLinkFailed = errors.New("reply link failed")
 
 type Hub struct {
 	cfg               config.Config
@@ -87,25 +90,7 @@ func (h *Hub) Notify(ctx context.Context, input NotifyInput) (store.Notification
 	if err := h.store.CreateNotification(n); err != nil {
 		return store.Notification{}, err
 	}
-	icon := "ℹ️"
-	switch input.Level {
-	case "success":
-		icon = "✅"
-	case "warn":
-		icon = "⚠️"
-	case "error":
-		icon = "❌"
-	}
-	text := icon
-	if input.Source != "" {
-		text += " [" + input.Source + "]"
-	}
-	if input.Title != "" {
-		text += " " + input.Title
-	}
-	if input.Body != "" {
-		text += "\n" + input.Body
-	}
+	text := NotifyDisplayText(input.Source, input.Level, input.Title, input.Body)
 	chatID := h.ch.DefaultChatID()
 	msgID, sendErr := h.ch.Send(ctx, channel.OutboundMessage{ChatID: chatID, Text: text})
 	if sendErr == nil {
@@ -125,14 +110,16 @@ func (h *Hub) Notify(ctx context.Context, input NotifyInput) (store.Notification
 		if targetAgent == "" {
 			targetAgent = h.DefaultInboxAgent()
 		}
-		_ = h.store.PutMessageLink(store.MessageLink{
+		if err := h.store.PutMessageLink(store.MessageLink{
 			Channel:       n.Channel,
 			ChatID:        chatID,
 			ExternalMsgID: msgID,
 			Kind:          "inbox",
 			TargetID:      targetAgent,
 			CreatedAt:     time.Now().Unix(),
-		})
+		}); err != nil {
+			return n, errors.Join(ErrReplyLinkFailed, err)
+		}
 	}
 	return n, sendErr
 }
@@ -204,5 +191,30 @@ func (h *Hub) Status(context.Context) (StatusSnapshot, error) {
 }
 
 func (h *Hub) Store() *store.Store { return h.store }
+
+func NotifyDisplayText(source, level, title, body string) string {
+	icon := "ℹ️"
+	switch level {
+	case "success":
+		icon = "✅"
+	case "warn":
+		icon = "⚠️"
+	case "error":
+		icon = "❌"
+	}
+	text := icon
+	if source != "" {
+		text += " [" + source + "]"
+	}
+	if title != "" {
+		text += " " + title
+	}
+	if body != "" {
+		text += "\n" + body
+	}
+	return text
+}
+
+func (h *Hub) ChannelName() string { return h.ch.Name() }
 
 func (h *Hub) AttachWakeEmail(sender WakeEmailSender) { h.wakeEmail = sender }

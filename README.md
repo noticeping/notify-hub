@@ -16,7 +16,7 @@
 [飞书 / Telegram] ◄── 长连接/长轮询 ──► [notify-hub @ 127.0.0.1:8787] ──► [SQLite WAL]
        ▲                                  │                    ▲
        │ 卡片通知 / 按钮审批 / 引用回复        │ 官方 CLI 子进程      │ 仅反代 /mcp
-       │ /muse /inbox /new /status        ▼                    │ (独立 mcp.token)
+       │ /muse /inbox /new /status        ▼                    │ (多客户端 SHA-256)
        │                            [Codex CLI]         [HTTPS 反代 Caddy/Nginx]
        │                                                       ▲
        │                                                       │ Remote MCP (Streamable HTTP)
@@ -39,7 +39,7 @@
   - 只走本机未修改官方原版 `codex` CLI 子进程，独立进程组管理（取消/超时 `SIGTERM → 3s → SIGKILL`）。
   - 支持项目目录白名单、读写/只读沙箱切换、运行时动态覆盖 `/profile` / `/model` / `/effort` / `/fast`、2.5 秒流式进度节流与 15 秒心跳、同项目/同会话冲突一键中止切换，以及 `/resume_last` / `/bind` 接力桌面会话。
 - **Remote MCP（Streamable HTTP）+ 实时邮件唤醒（外部云端 Agent 双向协同）**：
-  - 零新增第三方依赖实现 `/mcp`（JSON-RPC 2.0），使用独立 `mcp.token` 与本地 `api_token` 完全隔离，不泄露本机项目路径。
+  - 零新增第三方依赖实现 `/mcp`（JSON-RPC 2.0），基于 `mcp.clients` 多客户端 SHA-256 令牌与本地 `api_token` 完全隔离，按客户端强制工具白名单、`source` / `agent` / `ask` 归属隔离、单卡长度预算、HTTP `Host`/`Origin`/严格 JSON 校验、限流与白名单脱敏响应，不泄露本机项目路径或内部通道标识；并提供 `notify-hub hash-token` 生成令牌摘要。
   - 暴露 `notify_send`、`ask_create`、`ask_get`（支持 0–25 秒短长轮询防云端超时）、`ask_cancel`、`inbox_pull`、`inbox_ack`、`hub_status` 7 个工具。
   - 在飞书/Telegram 直接**引用回复**云端 Agent 卡片或发送 `/muse <内容>` 即可写入收件箱；开启 `mcp.wake_email`（支持 Resend HTTPS API 与自建 `cloudflare_temp_email` Worker，走 443 端口绕开 VPS 出站 SMTP 封禁）后可实现秒级事件唤醒，并自动附带原卡片标题与可配自然语言附言 `reply_hint`。
 

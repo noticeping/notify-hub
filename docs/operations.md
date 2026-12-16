@@ -74,8 +74,10 @@ chmod 600 config.local.json
 | `codex.profile` / `model` / `reasoning_effort` / `fast_mode` / `service_tier` | — | 否 | 空 / `false` | Codex 默认运行参数（均可在手机端动态覆盖） |
 | `codex.timeout_sec` | int | 否 | `1800` | 单次 Codex 执行超时秒数 |
 | `mcp.enabled` | bool | 否 | `false` | 是否挂载 Remote MCP Streamable HTTP 端点 `/mcp` |
-| `mcp.token` | string | MCP 必填 | — | `/mcp` 独立 Bearer Token（**务必与 `api_token` 不同**） |
-| `mcp.default_agent` | string | 否 | `muse` | 默认外部 Agent 收件箱名称及卡片回复路由目标 |
+| `mcp.default_agent` | string | 否 | `muse` | 默认外部 Agent 收件箱名称（用于 `/muse`、`/inbox` 与 `wake_email` 判定） |
+| `mcp.allowed_hosts` | string[] | 否 | `[]` | 允许访问 `/mcp` 的额外裸主机名或 IP（不含端口/scheme/通配符）；回环默认放行，公网反代域名需填入 |
+| `mcp.allowed_origins` | string[] | 否 | `[]` | 允许的浏览器精确 `http(s)://host[:port]` 来源；留空时拒绝所有带 `Origin` 头的请求 |
+| `mcp.clients` | object[] | MCP 必填 | `[]` | MCP 客户端白名单（见下方说明；旧 `mcp.token` 与 `NOTIFY_HUB_MCP_TOKEN` 已移除并启动报错） |
 | `mcp.wake_email.enabled` | bool | 否 | `false` | 是否在默认 Agent 入箱时发送 HTTPS 实时唤醒邮件 |
 | `mcp.wake_email.provider` | string | 否 | `resend` | 支持 `"resend"`（Resend API）或 `"cloudflare_temp_email"`（自建 Worker `/api/send_mail`） |
 | `mcp.wake_email.api_base_url` | string | CF 必填 | `https://api.resend.com` | `resend` 默认官方地址；`cloudflare_temp_email` 填后端 Worker API 根地址 |
@@ -84,6 +86,8 @@ chmod 600 config.local.json
 | `mcp.wake_email.from` | string | Resend 必填 | — | 已在目标 Agent（如 Muse）验证过的发件人邮箱 |
 | `mcp.wake_email.to` | string | 启用必填 | — | 目标 Agent 的接收邮箱（如 `your-handle@muse.ai`） |
 | `mcp.wake_email.reply_hint` | string | 否 | `回复请通过飞书 NotifyHub 发给我。` | 唤醒邮件末尾追加的自然语言提醒；设为 `"none"` 不追加 |
+
+`mcp.clients[]` 每项字段：`id`（必填，唯一，`^[a-z0-9][a-z0-9_-]{0,31}$` 且非保留名/前缀 `agy_`）、`token_sha256`（必填，唯一，64 位小写十六进制且不得与 `api_token` 摘要相同，可用 `printf '%s' "$TOKEN" | notify-hub hash-token` 生成）、`source`（必填，唯一，非保留）、`allow_source_sublabel`（默认 `false`，仅开启时允许 `notify_send` 传 `<source>/<label>` 非保留子标签）、`agent`（可选，唯一，非保留；开启 `allow_reply` 或 `inbox_*` 时必填）、`allow_reply`（默认 `false`）、`allowed_tools`（必填非空，7 工具子集无重复）、`rate_limit_per_min`（默认 `30`，上限 `600`）、`rate_limit_burst`（默认 `10`，上限 `100`）、`max_pending_asks`（默认 `5`，上限 `50`）。**切勿将历史 `id` 或 `agent` 直接重新分配给其他主体**，以免继承既有 Ask 或收件箱记录的访问权。
 
 ### 环境变量覆盖
 
@@ -99,7 +103,6 @@ chmod 600 config.local.json
 | `NOTIFY_HUB_FEISHU_APP_ID` | `feishu.app_id` | 守护进程 |
 | `NOTIFY_HUB_FEISHU_APP_SECRET` | `feishu.app_secret` | 守护进程 |
 | `NOTIFY_HUB_TELEGRAM_BOT_TOKEN` | `telegram.bot_token` | 守护进程 |
-| `NOTIFY_HUB_MCP_TOKEN` | `mcp.token` | 守护进程 |
 | `NOTIFY_HUB_RESEND_API_KEY` | `mcp.wake_email.api_key` | 守护进程 |
 | `NOTIFY_HUB_WAKE_EMAIL_API_KEY` | `mcp.wake_email.api_key`（高于上项） | 守护进程 |
 | `NOTIFY_HUB_WAKE_EMAIL_CUSTOM_AUTH` | `mcp.wake_email.custom_auth` | 守护进程 |
@@ -226,6 +229,17 @@ server {
 }
 ```
 
+### 配置 `mcp.clients` 与安全回滚
+
+```bash
+# 生成高熵令牌并仅将 SHA-256 写入 config.local.json（明文仅交由目标客户端保存）
+TOKEN=$(openssl rand -base64 36 | tr -d '\n')
+printf '%s' "$TOKEN" | notify-hub hash-token
+```
+
+- **迁移升级**：先停 `notify-hub.service`、确认 `asks` 无 `pending` 记录、备份旧二进制/`config.local.json`/SQLite 快照（`sqlite3 .backup`），再将公网反代域名填入 `mcp.allowed_hosts` 并迁移到 `mcp.clients`。
+- **默认安全回滚**：若需回退旧二进制，恢复旧配置时**务必先将 `mcp.enabled` 置为 `false`**，优先恢复本地 `/api/v1/*` 与 CLI，并**保留当前 SQLite 数据库**（旧二进制使用显式列名兼容 `owner_client_id` 默认列），避免在多客户端运行后将旧版无隔离 `/mcp` 重新暴露给历史共享令牌。
+
 ### 上线前公网安全与协议自检
 
 ```bash
@@ -255,7 +269,7 @@ curl -s -X POST https://notify.example.com/mcp \
 
 ### 第 1 步：在 `muse.ai` 创建 Remote MCP Custom Connector
 
-在 `muse.ai` 对话框发送如下 Prompt（**切勿把 Token 直接贴在聊天记录里**，等 Muse 弹出安全凭据输入框时填入 `mcp.token`）：
+在 `muse.ai` 对话框发送如下 Prompt（**切勿把 Token 直接贴在聊天记录里**，等 Muse 弹出安全凭据输入框时填入该客户端对应的 Bearer Token）：
 
 ```text
 Create a custom connector for my MCP server at https://notify.example.com/mcp.
@@ -345,7 +359,8 @@ notify-hub ask --config config.local.json \
 | 现象 / 报错 | 原因 | 解决方法 |
 | :--- | :--- | :--- |
 | 公网访问 `https://notify.sub.example.com/mcp` 报 `ERR_SSL_VERSION_OR_CIPHER_MISMATCH` | 二级子域名在 Cloudflare 开启了小黄云（免费 Universal SSL 仅覆盖一级通配） | 在 CF DNS 将 `*.sub` 改为 **DNS only（灰云）**，由 Caddy 自动签发 Let's Encrypt 证书 |
-| `POST /mcp` 返回 `401 Unauthorized` | Token 错误或误用了本地 `api_token` | `/mcp` 与 `/api/v1/*` Token 严格隔离，确认请求头为 `Authorization: Bearer <mcp.token>` |
+| `POST /mcp` 返回 `401 Unauthorized` | Token 错误或误用了本地 `api_token` | `/mcp` 与 `/api/v1/*` Token 严格隔离，确认请求头为 `Authorization: Bearer <client_token>` 且 `mcp.clients` 中的 `token_sha256` 匹配 |
+| `POST /mcp` 返回 `403 Forbidden` | `Host` 不在白名单或携带了未允许的 `Origin` | 将公网反代裸域名加入 `mcp.allowed_hosts`（回环默认放行）；非浏览器客户端勿发 `Origin` 头 |
 | `GET /mcp` 返回 `405 Method Not Allowed` | 正常协议行为 | MCP Streamable HTTP 规范要求不支持主动 SSE 的服务端对 `GET` 返回 `405` + `Allow: POST, DELETE` |
 | `cloudflare_temp_email` 报 `405` | `api_base_url` 填了 Pages 前端域名 | 改填后端 Worker API 域名（浏览器 F12 → Network 查看 `/open_api/settings` 实际请求域名） |
 | `cloudflare_temp_email` 报 `400 Failed to send mail No balance` | 该发件地址未开权限或发信余额为 0 | 登录临时邮箱 `/admin` 的「发件权限」为该地址开启并调大 `balance`（或在 D1 更新 `address_sender` 表） |
@@ -358,7 +373,7 @@ notify-hub ask --config config.local.json \
 ## 9. 本地验证命令
 
 ```bash
-go test -race -count=1 ./...
-go vet ./...
-npm run verify-notes
+./scripts/ci-check.sh --quick
+# 或发布前全量（含 amd64/arm64 静态构建）：
+./scripts/ci-check.sh
 ```

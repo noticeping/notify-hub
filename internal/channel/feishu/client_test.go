@@ -58,6 +58,39 @@ func TestCardJSONAndSplitHelpers(t *testing.T) {
 	if len(fenceParts) < 2 || !strings.HasSuffix(fenceParts[0], "\n```") || !strings.HasPrefix(fenceParts[1], "```go\n") {
 		t.Fatalf("expected balanced code fences across splits: %#v", fenceParts)
 	}
+	longFenced := "```go\n" + strings.Repeat("a", 80) + "\n```"
+	longParts := splitText(longFenced, 24)
+	if len(longParts) < 4 {
+		t.Fatalf("expected long fenced line split without infinite loop: %#v", longParts)
+	}
+	var joined strings.Builder
+	for _, p := range longParts {
+		if len([]rune(p)) > 24 {
+			t.Fatalf("part exceeded maxRunes=24: %d %q", len([]rune(p)), p)
+		}
+		for _, line := range strings.Split(p, "\n") {
+			if strings.HasPrefix(line, "```") {
+				continue
+			}
+			joined.WriteString(line)
+		}
+	}
+	if joined.String() != strings.Repeat("a", 80) {
+		t.Fatalf("long fenced content lost: len=%d", joined.Len())
+	}
+	blankFenced := "```go\nline1\n\n\nline2\n```"
+	blankParts := splitText(blankFenced, 18)
+	if len(blankParts) != 2 || len([]rune(blankParts[0])) > 18 || len([]rune(blankParts[1])) > 18 || !strings.HasSuffix(blankParts[0], "\n\n\n```") || blankParts[1] != "```go\nline2\n```" {
+		t.Fatalf("expected consecutive blank lines preserved: %#v", blankParts)
+	}
+	unclosed := "```txt\n" + strings.Repeat("b", 50)
+	if got := splitText(unclosed, 16); len(got) < 4 {
+		t.Fatalf("expected unclosed fence split cleanly: %#v", got)
+	}
+	hugeFence := "```" + strings.Repeat("x", 30) + "\nbody"
+	if got := splitText(hugeFence, 16); strings.Join(got, "") != hugeFence {
+		t.Fatalf("expected huge fence header to preserve content and terminate: %#v", got)
+	}
 	if got := normalizeMarkdownBlocks("ℹ️ [ag] 标题\n| A | B |\n| - | - |\n| 1 | 2 |"); !strings.Contains(got, "标题\n\n| A | B |\n| - | - |") {
 		t.Fatalf("expected blank line before table only: %q", got)
 	}
@@ -160,6 +193,60 @@ func TestSendEditReplyAndUploadDocument(t *testing.T) {
 	}
 	if strings.Contains(recordedPatch, `"column_set"`) || !strings.Contains(recordedPatch, `"schema":"2.0"`) || !strings.Contains(recordedPatch, "finished") {
 		t.Fatalf("unexpected patched content: %s", recordedPatch)
+	}
+}
+
+func TestSingleCardAskKeepsProvenanceWithButtonsAndEdit(t *testing.T) {
+	var mu sync.Mutex
+	var sentContents []string
+	var patchedContent string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/auth/v3/tenant_access_token/internal") {
+			_, _ = w.Write([]byte(`{"code":0,"msg":"ok","tenant_access_token":"t-token","expire":7200}`))
+			return
+		}
+		var body struct {
+			Content string `json:"content"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		if r.Method == http.MethodPatch {
+			patchedContent = body.Content
+		}
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/im/v1/messages") {
+			sentContents = append(sentContents, body.Content)
+		}
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"message_id":"om_single"}}`))
+	}))
+	defer server.Close()
+
+	c := New(config.FeishuConfig{
+		AppID:          "cli_test",
+		AppSecret:      "secret_val",
+		AllowedChatIDs: []string{"oc_1"},
+		APIBaseURL:     server.URL,
+	})
+	prompt := "❓ [mcp:ext]\n" + strings.Repeat("审", 3180)
+	id, err := c.Send(context.Background(), channel.OutboundMessage{
+		ChatID:  "oc_1",
+		Text:    prompt,
+		Buttons: [][]channel.Button{{{Text: "批准", Data: "ask:a_1:0"}}},
+	})
+	if err != nil || id != "om_single" {
+		t.Fatalf("send id=%q err=%v", id, err)
+	}
+	if err := c.Edit(context.Background(), "oc_1", id, channel.OutboundMessage{Text: prompt + "\n\n已处理：批准"}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sentContents) != 1 || !strings.Contains(sentContents[0], "[mcp:ext]") || !strings.Contains(sentContents[0], `"column_set"`) {
+		t.Fatalf("expected single card with provenance and buttons, count=%d", len(sentContents))
+	}
+	if !strings.Contains(patchedContent, "[mcp:ext]") || !strings.Contains(patchedContent, "已处理：批准") || strings.Contains(patchedContent, `"column_set"`) {
+		t.Fatalf("unexpected edited card: %s", patchedContent)
 	}
 }
 

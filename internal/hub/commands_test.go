@@ -368,4 +368,35 @@ func TestWakeEmailTriggeredForDefaultAgentInboxOnly(t *testing.T) {
 	if sent[2].Text != wantCardReply || !strings.Contains(sent[2].Subject, "linuxdo2 签到 2026-12-11") {
 		t.Fatalf("unexpected card reply wake email: %+v", sent[2])
 	}
+
+	if err := db.CreateNotification(store.Notification{
+		ID: "n_no_reply", Source: "other", Level: "info", Title: "机密审批标题", Channel: "telegram",
+		ExternalMsgID: "ext_no_reply", Status: "sent", CreatedAt: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{
+		Channel: "telegram", ChatID: "1", UserID: "ou_1", MessageID: "msg-cmd-1", ReplyToMsgID: "ext_no_reply", Text: "/muse 顺便查一下天气",
+	})
+	if len(sent) != 4 || strings.Contains(sent[3].Text, "机密审批标题") || strings.Contains(sent[3].Subject, "机密审批标题") {
+		t.Fatalf("expected /muse reply to non-reply card not to attach title: %+v", sent)
+	}
+
+	if err := db.CreateNotification(store.Notification{
+		ID: "n_other_agent", Source: "other", Level: "info", Title: "他人代理标题", Channel: "telegram",
+		ExternalMsgID: "ext_other_agent", Status: "sent", CreatedAt: 101,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutMessageLink(store.MessageLink{
+		Channel: "telegram", ChatID: "1", ExternalMsgID: "ext_other_agent", Kind: "inbox", TargetID: "other", CreatedAt: 101,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.HandleInbound(context.Background(), channel.InboundEvent{
+		Channel: "telegram", ChatID: "1", UserID: "ou_1", MessageID: "msg-cmd-2", ReplyToMsgID: "ext_other_agent", Text: "/inbox 给默认收件箱",
+	})
+	if len(sent) != 5 || strings.Contains(sent[4].Text, "他人代理标题") || strings.Contains(sent[4].Subject, "他人代理标题") {
+		t.Fatalf("expected /inbox reply to other-agent card not to attach title: %+v", sent)
+	}
 }

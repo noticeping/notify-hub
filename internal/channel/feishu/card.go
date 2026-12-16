@@ -120,15 +120,31 @@ func splitText(text string, maxRunes int) []string {
 		}
 		end := runeByteLimit(text, maxRunes)
 		cut := chooseMarkdownCut(text[:end])
-		chunk := text[:cut]
-		text = text[cut:]
-		if fence := openCodeFence(chunk); fence != "" && len(text) > 0 {
-			chunk = strings.TrimRight(chunk, "\n") + "\n```"
-			text = fence + "\n" + strings.TrimLeft(text, "\n")
+		chunk, next := splitWithFence(text, cut)
+		if len(next) >= len(text) || utf8.RuneCountInString(chunk) > maxRunes {
+			retryCut := end
+			if maxRunes > 4 {
+				retryCut = runeByteLimit(text, maxRunes-4)
+			}
+			chunk, next = splitWithFence(text, retryCut)
+		}
+		if len(next) >= len(text) || utf8.RuneCountInString(chunk) > maxRunes {
+			chunk, next = text[:end], text[end:]
 		}
 		parts = append(parts, chunk)
+		text = next
 	}
 	return parts
+}
+
+func splitWithFence(text string, cut int) (string, string) {
+	chunk := text[:cut]
+	rest := text[cut:]
+	fence := openCodeFence(chunk)
+	if fence == "" || len(rest) == 0 {
+		return chunk, rest
+	}
+	return strings.TrimSuffix(chunk, "\n") + "\n```", fence + "\n" + rest
 }
 
 func runeByteLimit(text string, maxRunes int) int {

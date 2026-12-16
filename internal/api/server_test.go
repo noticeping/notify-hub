@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"notify-hub/internal/config"
 	"notify-hub/internal/hub"
 	"notify-hub/internal/store"
+
+	_ "modernc.org/sqlite"
 )
 
 func TestServerAuthNotificationsAndAsks(t *testing.T) {
@@ -183,5 +186,31 @@ func TestLoopbackAskAndInbox(t *testing.T) {
 	request("POST", "inbox/ack", `{"agent":"planner","ids":["`+items[0].ID+`"]}`, 200)
 	if len(list("?agent=planner")) != 0 {
 		t.Fatal("explicit agent ack failed")
+	}
+}
+
+func TestCreateNotificationKeeps201WhenReplyLinkFails(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "api-link.db")
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawDB.Close()
+	if _, err := rawDB.Exec(`CREATE TRIGGER block_inbox_link BEFORE INSERT ON message_links WHEN NEW.kind='inbox' BEGIN SELECT RAISE(ABORT, 'blocked'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	core := hub.New(config.Config{}, db, &channel.NoopChannel{})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/notifications", strings.NewReader(`{"title":"hi","reply_to_inbox":true,"inbox_agent":"muse"}`))
+	req.Header.Set("Authorization", "Bearer test-token")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	NewServer(core, "test-token").ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"status":"sent"`) {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }

@@ -3,7 +3,9 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -295,7 +297,7 @@ func TestOpenMigratesAskLinksAndInbox(t *testing.T) {
 	}
 	defer database.Close()
 	a, err := database.GetAsk("a_old")
-	if err != nil || a.ChatID != "" || a.ActorID != "" || a.ResponseKind != "" || a.ChoiceIndex != -1 || len(a.Options) != 1 || a.Options[0] != "yes" {
+	if err != nil || a.ChatID != "" || a.ActorID != "" || a.OwnerClientID != "" || a.ResponseKind != "" || a.ChoiceIndex != -1 || len(a.Options) != 1 || a.Options[0] != "yes" {
 		t.Fatalf("legacy ask=%+v err=%v", a, err)
 	}
 	for chat, want := range map[string]string{"one": "a_one", "two": "a_two", "other": "a_old", "": "a_old"} {
@@ -359,5 +361,58 @@ func TestConcurrentInboxRedelivery(t *testing.T) {
 	original.ChatID = "other"
 	if _, created, err := db.CreateInboxMessage(original); err != nil || !created {
 		t.Fatalf("other chat created=%v err=%v", created, err)
+	}
+}
+
+func TestAskOwnerCountAndConcurrentPendingLimit(t *testing.T) {
+	db := openTestStore(t)
+	var idxName string
+	if err := db.db.QueryRow(`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_asks_owner_status'`).Scan(&idxName); err != nil {
+		t.Fatalf("missing idx_asks_owner_status: %v", err)
+	}
+	if err := db.CreateAsk(Ask{ID: "a_local", Status: "pending"}); err != nil {
+		t.Fatal(err)
+	}
+	const limit = 3
+	const workers = 8
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs <- db.CreateAskIfUnderLimit(Ask{
+				ID:            fmt.Sprintf("a_c_%d", i),
+				OwnerClientID: "muse",
+				Status:        "pending",
+			}, limit)
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	created := 0
+	rejected := 0
+	for err := range errs {
+		if err == nil {
+			created++
+			continue
+		}
+		if errors.Is(err, ErrPendingLimit) {
+			rejected++
+			continue
+		}
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if created != limit || rejected != workers-limit {
+		t.Fatalf("created=%d rejected=%d want %d/%d", created, rejected, limit, workers-limit)
+	}
+	if n, err := db.CountPendingAsksByOwner("muse"); err != nil || n != limit {
+		t.Fatalf("muse pending=%d err=%v", n, err)
+	}
+	if n, err := db.CountPendingAsksByOwner("other"); err != nil || n != 0 {
+		t.Fatalf("other pending=%d err=%v", n, err)
+	}
+	if err := db.CreateAskIfUnderLimit(Ask{ID: "a_other", OwnerClientID: "other", Status: "pending"}, 1); err != nil {
+		t.Fatalf("other owner affected by muse limit: %v", err)
 	}
 }

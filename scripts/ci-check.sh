@@ -78,9 +78,15 @@ check_docs_hygiene() {
 
 check_secret_hygiene() {
   cd "$ROOT_DIR"
-  if git grep -En '-----BEGIN [A-Z ]*PRIVATE KEY-----|ou_[0-9a-f]{20,}|[0-9]{8,10}:AA[A-Za-z0-9_-]{33}' -- . ':(exclude)scripts/ci-check.sh' ':(exclude)*_test.go' >/dev/null 2>&1; then
+  local status=0
+  git grep -En -e '-----BEGIN [A-Z ]*PRIVATE KEY-----|ou_[0-9a-f]{20,}|[0-9]{8,10}:AA[A-Za-z0-9_-]{33}' -- . ':(exclude)scripts/ci-check.sh' ':(exclude)*_test.go' >/dev/null || status=$?
+  if [ "$status" -eq 0 ]; then
     echo "secret hygiene failed: live credential or private key pattern detected in tracked files" >&2
     exit 1
+  fi
+  if [ "$status" -ne 1 ]; then
+    echo "secret hygiene failed: git grep exited with status $status" >&2
+    exit "$status"
   fi
 }
 
